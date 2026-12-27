@@ -681,6 +681,11 @@ class Checks:
                 raise Failed(f"no latency of the server that chooses by itself: {row['about']}")
             self.answers(silent, "the words for Happ are tried without anybody asking")
             self.answers(mute, "a server that is silent in both words", says="нет ответа")
+            reasons = [line for line in self.journal() if f"{mute}» не отвечает: " in line]
+            print("    the log says why:", reasons[-1:], flush=True)
+            if not reasons:
+                raise Failed("the log does not say why the server is silent")
+            self.page("Подключение")
             # The provider does not tell them the next time: what works has to stay.
             self.provider.is_picky = True
             self.to_the_top()
