@@ -41,6 +41,8 @@ type answer struct {
 	Support  string `json:"support,omitempty"`
 	Announce string `json:"announce,omitempty"`
 	Error    string `json:"error,omitempty"`
+	HasNotes bool   `json:"hasNotes,omitempty"` // the provider has said something of the above
+	IsAlone  bool   `json:"isAlone,omitempty"`  // it has not told how it describes the servers to other apps, though it may on another day
 }
 
 const maxAnswer = 32 << 20
@@ -115,7 +117,14 @@ func (e *Engine) FetchSubscription(address string, headers string, mozilla bool)
 		if errors.As(err, &failed) {
 			err = failed.Err
 		}
-		result = &answer{document: &document{}, Error: friendly(err)}
+		if result == nil {
+			result = &answer{}
+		}
+		result.document, result.Error = &document{}, friendly(err)
+	}
+	// With the traffic or the devices used up some send nothing else and say why in the announcement.
+	if result.Error != "" && result.Announce != "" {
+		result.Error += "\nОбъявление провайдера: " + result.Announce
 	}
 	return string(mustJSON(result))
 }
@@ -135,7 +144,14 @@ func friendly(err error) string {
 var (
 	errDeviceLimit = errors.New("Провайдер не пускает: достигнут предел устройств на этой подписке.")
 	errNeedsDevice = errors.New("Провайдер требует ID устройства. Включите «Передавать ID устройства» для этой подписки.")
+	errOtherDevice = errors.New("Провайдер не принял ID этого устройства. Напишите в его поддержку.")
+	errBlocked     = errors.New("Провайдер заблокировал это устройство. Напишите в его поддержку.")
 )
+
+// isRefusal: the provider has said why, so it is not about the name of the app.
+func isRefusal(err error) bool {
+	return errors.Is(err, errDeviceLimit) || errors.Is(err, errNeedsDevice) || errors.Is(err, errOtherDevice) || errors.Is(err, errBlocked)
+}
 
 // badStatus is an answer that is no subscription and does not say why.
 type badStatus int
@@ -148,31 +164,68 @@ func (s badStatus) mayBeAboutTheApp() bool {
 	return s == 403 || s == 404 || s == 406 || s == 451 || s >= 500
 }
 
-var knownNames = []string{"INCY/2.1.0", nameWithConfigs}
+const (
+	nameOfIncy = "INCY/2.1.0"
+	nameOfHapp = "Happ/2.0"
 
-// fetchComplete asks a second time when the links in the first answer may leave open how to tell a server from an impostor, or which servers one
-// that chooses by itself has. Without a second answer the first one is good enough.
+	patience      = 40 * time.Second
+	shortPatience = 15 * time.Second // for what is good to know, but not needed
+)
+
+var knownNames = []string{nameOfIncy, nameOfHapp}
+
+// fetchComplete asks more than once when the first answer has links: they may leave out what the same server is to other apps. Without another
+// answer the first one is good enough.
 func fetchComplete(address, headers string, mozilla bool, dial dialFunc) (*answer, error) {
 	result, name, err := fetchByKnownName(address, headers, mozilla, dial)
-	if err != nil || name == nameWithConfigs || !lacksPins(result.Servers) && !slices.ContainsFunc(result.Servers, mayStandForMany) {
+	// An answer for Happ comes when INCY has been turned away already.
+	if err != nil || name == nameOfHapp || !slices.ContainsFunc(result.Servers, isFromLink) {
 		return result, err
 	}
+	others, from, hasFailed := fetchForOthers(address, headers, name, mozilla, dial)
+	completeByTwins(result.Servers, others)
+	completeByName(result.Servers, others, from)
+	result.IsAlone = hasFailed
+	return result, nil
+}
+
+// fetchForOthers asks as the apps that providers give more to than links: whole configurations. known is the name that the first answer is for.
+// Has no app got a configuration, and one of them no answer, then it hasFailed.
+func fetchForOthers(address, headers, known string, mozilla bool, dial dialFunc) (servers []*Server, from string, hasFailed bool) {
+	for _, name := range []string{nameOfHapp, nameOfIncy} {
+		if name == known {
+			continue
+		}
+		other, err := fetchSubscription(address, renamed(headers, name), mozilla, dial, shortPatience)
+		if isRefusal(err) {
+			return servers, from, true
+		}
+		if err != nil || len(other.Servers) == 0 {
+			hasFailed = true
+			continue
+		}
+		if hasConfigs := slices.ContainsFunc(other.Servers, func(server *Server) bool { return server.JSON }); hasConfigs || servers == nil {
+			servers, from = other.Servers, name
+			if hasConfigs {
+				return servers, from, false
+			}
+		}
+	}
+	return servers, from, hasFailed
+}
+
+// renamed are the same headers under the name of another app.
+func renamed(headers, name string) string {
 	extra := map[string]string{}
 	_ = json.Unmarshal([]byte(headers), &extra)
-	extra["User-Agent"] = nameWithConfigs
-	if other, problem := fetchSubscription(address, string(mustJSON(extra)), mozilla, dial); problem == nil {
-		if lacksPins(result.Servers) {
-			completeByTwins(result.Servers, other.Servers)
-		}
-		completeByChoosers(result.Servers, other.Servers)
-	}
-	return result, nil
+	extra["User-Agent"] = name
+	return string(mustJSON(extra))
 }
 
 // fetchByKnownName asks under the name of Feno. Some providers serve only the apps they know by name, and the others get an error that looks like
 // a breakdown. Such a provider is asked again under names that providers know. The name that the answer is for comes with it, empty for that of Feno.
 func fetchByKnownName(address, headers string, mozilla bool, dial dialFunc) (*answer, string, error) {
-	result, err := fetchSubscription(address, headers, mozilla, dial)
+	result, err := fetchSubscription(address, headers, mozilla, dial, patience)
 	var status badStatus
 	// Some providers answer an unknown app with HTTP 200 and a subscription made
 	// only of placeholder links. Treat that the same way as an app-specific HTTP
@@ -184,24 +237,23 @@ func fetchByKnownName(address, headers string, mozilla bool, dial dialFunc) (*an
 	if !appSpecific {
 		return result, "", err
 	}
-	extra := map[string]string{}
-	_ = json.Unmarshal([]byte(headers), &extra)
-	hasDevice := extra["x-hwid"] != ""
 	for _, name := range knownNames {
-		extra["User-Agent"] = name
-		other, problem := fetchSubscription(address, string(mustJSON(extra)), mozilla, dial)
+		other, problem := fetchSubscription(address, renamed(headers, name), mozilla, dial, patience)
 		// A refusal with a reason tells the user more than the silent one.
-		if (problem == nil && other != nil && len(other.Servers) > 0) || errors.Is(problem, errDeviceLimit) || errors.Is(problem, errNeedsDevice) {
+		if (problem == nil && other != nil && len(other.Servers) > 0) || isRefusal(problem) {
 			return other, name, problem
 		}
 	}
-	if status >= 500 && !hasDevice {
-		return nil, "", fmt.Errorf("%w Возможно, ему нужен ID устройства: включите его и повторите.", err)
+	extra := map[string]string{}
+	_ = json.Unmarshal([]byte(headers), &extra)
+	if status >= 500 && extra["x-hwid"] == "" {
+		return result, "", fmt.Errorf("%w Возможно, ему нужен ID устройства: включите его и повторите.", err)
 	}
 	return result, "", err
 }
 
-func fetchSubscription(address, headers string, mozilla bool, dial dialFunc) (*answer, error) {
+// fetchSubscription: with an error too there may be an answer, with what the provider has said about the subscription.
+func fetchSubscription(address, headers string, mozilla bool, dial dialFunc, patience time.Duration) (*answer, error) {
 	at, err := url.Parse(strings.TrimSpace(address))
 	if err != nil || at.Host == "" || at.Scheme != "https" && at.Scheme != "http" {
 		return nil, errors.New("Это не похоже на ссылку. Она должна начинаться с https://")
@@ -220,7 +272,7 @@ func fetchSubscription(address, headers string, mozilla bool, dial dialFunc) (*a
 			request.Header.Set(name, value)
 		}
 	}
-	web := client(40*time.Second, mozilla, dial)
+	web := client(patience, mozilla, dial)
 	web.CheckRedirect = func(next *http.Request, via []*http.Request) error {
 		if len(via) > 8 {
 			return errors.New("слишком много переадресаций")
@@ -246,26 +298,39 @@ func fetchSubscription(address, headers string, mozilla bool, dial dialFunc) (*a
 	if err != nil {
 		return nil, err
 	}
+	top := topOf(body)
+	result := &answer{document: &document{}}
+	result.readNotes(func(names ...string) string {
+		for _, name := range names {
+			if value := strings.TrimSpace(response.Header.Get(name)); value != "" {
+				return value
+			}
+		}
+		return noteIn(top, names)
+	})
 	says := func(name string) bool { return strings.EqualFold(strings.TrimSpace(response.Header.Get(name)), "true") }
+	wantsDevice := says("x-hwid-not-supported") || bytes.Contains(body, []byte("HWID header required")) ||
+		says("x-hwid-active") && response.StatusCode >= 400 && response.StatusCode < 500
 	switch {
+	case wantsDevice && extra["x-hwid"] == "":
+		return result, errNeedsDevice
 	case says("x-hwid-max-devices-reached") || bytes.Contains(body, []byte("Device limit reached")):
-		return nil, errDeviceLimit
-	case says("x-hwid-not-supported") || bytes.Contains(body, []byte("HWID header required")):
-		return nil, errNeedsDevice
+		return result, errDeviceLimit
+	case says("x-hwid-blocked"):
+		return result, errBlocked
+	case wantsDevice:
+		return result, errOtherDevice
 	case response.StatusCode != http.StatusOK:
-		return nil, badStatus(response.StatusCode)
+		return result, badStatus(response.StatusCode)
 	}
 	start := bytes.ToLower(bytes.TrimSpace(body[:min(len(body), 200)]))
 	if bytes.HasPrefix(start, []byte("<!doctype html")) || bytes.HasPrefix(start, []byte("<html")) {
-		return nil, errors.New("По этой ссылке открывается страница сайта, а не подписка. Скопируйте ссылку на саму подписку.")
+		return result, errors.New("По этой ссылке открывается страница сайта, а не подписка. Скопируйте ссылку на саму подписку.")
 	}
-	result := &answer{document: readDocument(body)}
-	result.readNotes(func(name string) string {
-		if value := response.Header.Get(name); value != "" {
-			return value
-		}
-		return noteIn(body, name)
-	})
+	routing := result.Routing
+	if result.document = readDocument(body); routing != nil {
+		result.Routing = routing
+	}
 	if len(result.Servers) == 0 {
 		result.Error = "В подписке нет серверов."
 		if result.Problem != "" {
@@ -275,22 +340,58 @@ func fetchSubscription(address, headers string, mozilla bool, dial dialFunc) (*a
 	return result, nil
 }
 
+// topOf is where the notes may be. The whole answer may be packed in Base64.
+func topOf(body []byte) string {
+	const enough = 16 << 10
+	top := string(bytes.TrimSpace(body[:min(len(body), enough)]))
+	joined := strings.Join(strings.Fields(top), "")
+	if len(body) > enough {
+		joined = joined[:len(joined)/4*4] // whole groups of four, as the text goes on
+	}
+	if data, ok := fromBase64(joined); ok {
+		return string(data)
+	}
+	return top
+}
+
 // noteIn finds a line "#name: value" at the beginning of the answer. Some providers cannot set headers.
-func noteIn(body []byte, name string) string {
-	for _, line := range strings.SplitN(string(body[:min(len(body), 4096)]), "\n", 20) {
+func noteIn(top string, names []string) string {
+	for _, line := range strings.SplitN(top, "\n", 30) {
 		key, value, found := strings.Cut(strings.TrimLeft(strings.TrimSpace(line), "#/; "), ":")
-		if found && strings.EqualFold(strings.TrimSpace(key), name) {
+		if found && slices.ContainsFunc(names, func(name string) bool { return strings.EqualFold(strings.TrimSpace(key), name) }) {
 			return strings.TrimSpace(value)
 		}
 	}
 	return ""
 }
 
-func (a *answer) readNotes(note func(string) string) {
-	a.Title, a.Announce = plain(note("profile-title")), plain(note("announce"))
+var intervalForm = regexp.MustCompile(`^\+?(\d{1,9})\s*([hds]?)$`)
+
+// hoursIn reads hours, or a number with the unit h, d or s.
+func hoursIn(text string) int {
+	form := intervalForm.FindStringSubmatch(strings.ToLower(strings.Trim(text, "\"' ")))
+	if form == nil {
+		return 0
+	}
+	count, _ := strconv.Atoi(form[1])
+	switch {
+	case count == 0:
+		return 0
+	case form[2] == "d":
+		count = min(count, 366) * 24
+	case form[2] == "s":
+		count = max(count/3600, 1)
+	}
+	return min(count, 366*24)
+}
+
+func (a *answer) readNotes(note func(...string) string) {
+	a.Title, a.Announce = plain(note("profile-title")), plain(note("announce", "notice"))
 	a.Site, a.Support = webAddress(note("profile-web-page-url")), webAddress(note("support-url"))
-	a.Interval, _ = strconv.Atoi(strings.TrimSpace(note("profile-update-interval")))
-	for _, part := range strings.Split(note("subscription-userinfo"), ";") {
+	a.Interval = hoursIn(note("profile-update-interval", "x-profile-update-interval"))
+	traffic := note("subscription-userinfo")
+	a.HasNotes = a.Title+a.Announce+a.Site+a.Support+traffic != "" || a.Interval > 0
+	for _, part := range strings.Split(traffic, ";") {
 		key, value, _ := strings.Cut(part, "=")
 		number, err := strconv.ParseFloat(strings.TrimSpace(value), 64)
 		if err != nil || number < 0 {

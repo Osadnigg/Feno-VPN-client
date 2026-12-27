@@ -3,7 +3,9 @@
 package mobile
 
 import (
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -31,6 +33,10 @@ type Server struct {
 
 	// What the provider wants to be handled in another way, for this server alone.
 	Rules []Rule `json:"rules,omitempty"`
+
+	// The same server in the words that the provider has for another app: for when this one does not answer.
+	Other *Server `json:"other,omitempty"`
+	From  string  `json:"from,omitempty"` // the app that these words are for; empty: Feno
 }
 
 var errUnknownLink = errors.New("неизвестный тип ссылки")
@@ -344,6 +350,9 @@ func (s *stream) singTLS(server string) object {
 	}
 	if s.fingerprint != "" && s.fingerprint != "none" {
 		tls["utls"] = object{"enabled": true, "fingerprint": s.fingerprint}
+	}
+	if pins := pinsOf(s.pinned); len(pins) > 0 {
+		tls["certificate_sha256"] = pins
 	}
 	if s.ech != "" {
 		tls["ech"] = object{"enabled": true, "config": []string{"-----BEGIN ECH CONFIGS-----", s.ech, "-----END ECH CONFIGS-----"}}
@@ -773,7 +782,25 @@ func quicTLS(l *link, alpn ...string) object {
 	if len(alpn) > 0 {
 		tls["alpn"] = alpn
 	}
+	if pins := pinsOf(l.get("pinsha256", "pcs")); len(pins) > 0 {
+		tls["certificate_sha256"] = pins
+	}
 	return tls
+}
+
+// pinsOf reads the SHA-256 of certificates, written in hexadecimal with or without separators, or in Base64. The core wants the latter.
+func pinsOf(text string) []string {
+	var pins []string
+	for _, item := range list(text) {
+		hash, err := hex.DecodeString(strings.NewReplacer(":", "", "-", "").Replace(item))
+		if err != nil || len(hash) != sha256.Size {
+			hash, _ = fromBase64(item)
+		}
+		if len(hash) == sha256.Size {
+			pins = append(pins, base64.StdEncoding.EncodeToString(hash))
+		}
+	}
+	return pins
 }
 
 func readHysteria2(text string) (*Server, error) {

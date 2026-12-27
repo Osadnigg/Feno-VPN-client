@@ -491,12 +491,23 @@ func TestLatency(t *testing.T) {
 func TestSubscription(t *testing.T) {
 	var headers http.Header
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		headers = r.Header
+		if strings.HasPrefix(r.UserAgent(), "FenOsa/") {
+			headers = r.Header
+		}
 		switch r.URL.Path {
 		case "/page":
 			_, _ = io.WriteString(w, "<!DOCTYPE html><html></html>")
 		case "/limit":
 			w.Header().Set("x-hwid-max-devices-reached", "true")
+		case "/blocked":
+			w.Header().Set("x-hwid-blocked", "true")
+			w.WriteHeader(http.StatusNotFound)
+		case "/device":
+			w.Header().Set("x-hwid-active", "true")
+			w.WriteHeader(http.StatusNotFound)
+		case "/spent":
+			w.Header().Set("announce", "Трафик кончился")
+			w.Header().Set("subscription-userinfo", "upload=60; download=40; total=100")
 		case "/away":
 			http.Redirect(w, r, "http://192.0.2.1/x", http.StatusFound)
 		case "/none":
@@ -522,10 +533,14 @@ func TestSubscription(t *testing.T) {
 	if headers.Get("User-Agent") != "FenOsa/1.1.0" || headers.Get("x-hwid") != "abc" {
 		t.Errorf("%v", headers)
 	}
-	for _, path := range []string{"/page", "/limit", "/away", "/none"} {
-		if a := fetch(path); a.Error == "" || strings.Contains(a.Error, server.URL) || len(a.Servers) != 0 {
+	for path, want := range map[string]string{"/page": "страница сайта", "/limit": "предел устройств", "/away": "незащищённый", "/none": "404", "/blocked": "заблокировал", "/device": "не принял ID"} {
+		if a := fetch(path); !strings.Contains(a.Error, want) || strings.Contains(a.Error, server.URL) || len(a.Servers) != 0 || a.HasNotes {
 			t.Errorf("%s: %q", path, a.Error)
 		}
+	}
+	// Without a server it still says why, and how much of the traffic is used.
+	if a := fetch("/spent"); !strings.Contains(a.Error, "нет серверов") || !strings.Contains(a.Error, "Трафик кончился") || !a.HasNotes || a.Up != 60 {
+		t.Errorf("%s", mustJSON(a))
 	}
 	if text := NewEngine(nil).FetchSubscription("http://example.com/secret", "{}", false); !strings.Contains(text, "не защищена") || strings.Contains(text, "secret") {
 		t.Error(text)
@@ -559,8 +574,8 @@ func TestKnownNames(t *testing.T) {
 	for _, c := range []struct {
 		path, device, asked, problem string
 	}{
-		{"/open", "abc", "FenOsa", ""},
-		{"/incy", "abc", "FenOsa INCY", ""},
+		{"/open", "abc", "FenOsa Happ INCY", ""},
+		{"/incy", "abc", "FenOsa INCY Happ", ""},
 		{"/happ", "abc", "FenOsa INCY Happ", ""},
 		{"/placeholder", "abc", "FenOsa INCY Happ", ""},
 		{"/full", "abc", "FenOsa INCY", "предел устройств"},

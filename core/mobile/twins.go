@@ -3,6 +3,7 @@
 package mobile
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -13,11 +14,27 @@ import (
 //
 // Others have servers that choose the best of many by themselves. A link has room for one address alone, and the one in it need not answer. The
 // whole configuration of the same name has all of them.
-
-const nameWithConfigs = "Happ/2.0"
+//
+// Whatever else a link may lack: a server goes to the app together with the words that the provider has for it in another app. When the server
+// does not answer, the app tries those.
 
 // peer is what a server is recognised by: one address, asked for one name in one way, is one server.
-type peer struct{ protocol, address, port, name, network string }
+type peer struct{ protocol, address, port, name, network, path, host string }
+
+// wayIn sets what tells apart servers behind one address: of tcp nothing.
+func (p *peer) wayIn(network, path, host string) {
+	switch network {
+	case "", "raw", "tcp", "hysteria":
+		return
+	case "splithttp":
+		network = "xhttp"
+	}
+	path, _, _ = strings.Cut(path, "?") // Xray has the early data there
+	p.network, p.path = network, strings.Trim(path, "/")
+	if p.host = strings.ToLower(host); p.host == "" {
+		p.host = p.name
+	}
+}
 
 // tlsPeer tells which server it is when it is reached over ordinary TLS, and whether anything but the authorities is there to check it by.
 func tlsPeer(server *Server) (at peer, checked, ok bool) {
@@ -34,9 +51,12 @@ func tlsPeer(server *Server) (at peer, checked, ok bool) {
 			return at, false, false
 		}
 		at.name = strings.ToLower(textOf(tls["serverName"]))
-		if network := textOf(dig(out, "streamSettings", "network")); network != "" && network != "raw" {
-			at.network = network
+		network := textOf(dig(out, "streamSettings", "network"))
+		way, _ := dig(out, "streamSettings", map[string]string{"http": "httpSettings", "h2": "httpSettings", "splithttp": "splithttpSettings"}[network]).(map[string]any)
+		if way == nil {
+			way, _ = dig(out, "streamSettings", network+"Settings").(map[string]any)
 		}
+		at.wayIn(network, firstText(way["path"], way["serviceName"]), firstText(way["host"], dig(way, "headers", "Host")))
 		insecure, _ := tls["allowInsecure"].(bool)
 		return at, insecure || textOf(tls["pinnedPeerCertSha256"]) != "" || textOf(tls["verifyPeerCertByName"]) != "", true
 	}
@@ -48,24 +68,23 @@ func tlsPeer(server *Server) (at peer, checked, ok bool) {
 		return at, false, false
 	}
 	at.name = strings.ToLower(textOf(tls["server_name"]))
-	if network := textOf(dig(out, "transport", "type")); network != "" {
-		at.network = network
-	}
+	way, _ := out["transport"].(map[string]any)
+	at.wayIn(textOf(way["type"]), firstText(way["path"], way["service_name"]), firstText(way["host"], dig(way, "headers", "Host")))
 	insecure, _ := tls["insecure"].(bool)
-	return at, insecure, true
+	return at, insecure || tls["certificate_sha256"] != nil, true
 }
 
-func lacksPins(servers []*Server) bool {
-	for _, server := range servers {
-		if _, checked, ok := tlsPeer(server); ok && !checked {
-			return true
+func firstText(values ...any) string {
+	for _, value := range values {
+		if texts := textsOf(value); len(texts) > 0 && texts[0] != "" {
+			return texts[0]
 		}
 	}
-	return false
+	return ""
 }
 
-// mayStandForMany tells of a link whether the provider may mean more than its one address.
-func mayStandForMany(server *Server) bool { return server.Type == "VLESS" && !server.JSON }
+// isFromLink tells whether the provider may know more about a server than it has said.
+func isFromLink(server *Server) bool { return !server.JSON }
 
 // choosesItself tells whether a server measures several and takes the best.
 func choosesItself(server *Server) bool {
@@ -89,11 +108,15 @@ func choosesItself(server *Server) bool {
 	return false
 }
 
+func nameKey(server *Server) string {
+	return strings.ToLower(strings.Join(strings.Fields(server.Name), " "))
+}
+
 // byName leaves out the names that more than one server has: nobody could tell which is meant.
 func byName(servers []*Server) map[string]*Server {
 	known := make(map[string]*Server)
 	for _, server := range servers {
-		name := strings.TrimSpace(server.Name)
+		name := nameKey(server)
 		if _, repeated := known[name]; repeated || name == "" {
 			server = nil
 		}
@@ -102,13 +125,25 @@ func byName(servers []*Server) map[string]*Server {
 	return known
 }
 
-// completeByChoosers puts the servers that choose by themselves in the places of the links that stand for them.
-func completeByChoosers(servers, twins []*Server) {
-	links, choosers := byName(servers), byName(twins)
+// completeByName gives each link the words that the provider has for the same server in the app from. Where they mean a server that chooses by
+// itself, they come first.
+func completeByName(servers, twins []*Server, from string) {
+	links, others := byName(servers), byName(twins)
 	for i, server := range servers {
-		name := strings.TrimSpace(server.Name)
-		if chooser := choosers[name]; links[name] != nil && mayStandForMany(server) && chooser != nil && choosesItself(chooser) {
-			servers[i] = chooser
+		name := nameKey(server)
+		if links[name] == nil || others[name] == nil || !isFromLink(server) {
+			continue
+		}
+		link, other := *server, *others[name]
+		if bytes.Equal(link.Outbound, other.Outbound) && bytes.Equal(link.Endpoint, other.Endpoint) && bytes.Equal(link.Xray, other.Xray) {
+			continue
+		}
+		other.Name, other.From = link.Name, from
+		if choosesItself(&other) {
+			other.Other = &link
+			servers[i] = &other
+		} else {
+			server.Other = &other
 		}
 	}
 }

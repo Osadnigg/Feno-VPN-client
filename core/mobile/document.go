@@ -59,7 +59,7 @@ func (d *document) read(body []byte, depth int) {
 	}
 	switch {
 	case body[0] == '{':
-		d.readObject(body)
+		d.readObject(body, true)
 	case body[0] == '[' && !bytes.HasPrefix(body, []byte("[Interface]")):
 		var items []json.RawMessage
 		if err := json.Unmarshal(body, &items); err != nil {
@@ -67,7 +67,7 @@ func (d *document) read(body []byte, depth int) {
 			return
 		}
 		for _, item := range items {
-			d.readObject(item)
+			d.readObject(item, false)
 		}
 	case bytes.HasPrefix(body, []byte("[Interface]")):
 		d.add(readWireGuardFile(string(body)))
@@ -97,7 +97,7 @@ func (d *document) readLines(text string) {
 		// Our own links and those of programs that share them pack an outbound of sing-box.
 		if _, packed, found := strings.Cut(line, "://add/"); found {
 			if data, ok := fromBase64(packed); ok {
-				d.readObject(data)
+				d.readObject(data, false)
 				continue
 			}
 		}
@@ -108,7 +108,8 @@ func (d *document) readLines(text string) {
 	}
 }
 
-func (d *document) readObject(data []byte) {
+// readObject: isAlone means that there is no list of configurations, where each of them stands for one server.
+func (d *document) readObject(data []byte, isAlone bool) {
 	var head struct {
 		Type      string            `json:"type"`
 		Protocol  string            `json:"protocol"`
@@ -124,7 +125,7 @@ func (d *document) readObject(data []byte) {
 	case head.Type != "" && head.Outbounds == nil:
 		d.addSingBox(data)
 	case head.Protocol != "":
-		d.addXray(data)
+		d.addXray(data, false)
 	case len(head.Outbounds)+len(head.Endpoints) > 0:
 		var first struct {
 			Protocol string `json:"protocol"`
@@ -133,7 +134,7 @@ func (d *document) readObject(data []byte) {
 			_ = json.Unmarshal(head.Outbounds[0], &first)
 		}
 		if first.Protocol != "" {
-			d.addXray(data)
+			d.addXray(data, isAlone)
 			return
 		}
 		for _, item := range append(head.Outbounds, head.Endpoints...) {
@@ -268,13 +269,17 @@ var xrayNames = map[string]string{
 }
 
 // addXray takes a whole configuration, or one outbound. The outbounds stay as the provider wrote them: Xray itself runs
-// them, so nothing gets lost.
-func (d *document) addXray(data []byte) {
+// them, so nothing gets lost. A configuration that isAlone and does not choose between its servers by itself leaves the choice to the user.
+func (d *document) addXray(data []byte, isAlone bool) {
 	var config struct {
 		Protocol  string            `json:"protocol"`
 		Remarks   string            `json:"remarks"`
 		Outbounds []json.RawMessage `json:"outbounds"`
-		Routing   struct {
+		Inbounds  []struct {
+			Tag      string `json:"tag"`
+			Protocol string `json:"protocol"`
+		} `json:"inbounds"`
+		Routing struct {
 			Rules     []map[string]json.RawMessage `json:"rules"`
 			Balancers []json.RawMessage            `json:"balancers"`
 		} `json:"routing"`
@@ -322,15 +327,37 @@ func (d *document) addXray(data []byte) {
 		d.add(nil, errors.New("в настройке провайдера нет сервера"))
 		return
 	}
+	var entrances []string // the ways in for the apps of the user
+	for _, inbound := range config.Inbounds {
+		if slices.Contains([]string{"socks", "http", "mixed", "tun"}, inbound.Protocol) {
+			entrances = append(entrances, inbound.Tag)
+		}
+	}
+	isGeneral := func(rule map[string]json.RawMessage) bool {
+		var tags any
+		_ = json.Unmarshal(rule["inboundTag"], &tags)
+		from := textsOf(tags)
+		isUsed := len(from) == 0 || len(config.Inbounds) == 0 || slices.ContainsFunc(from, func(tag string) bool { return slices.Contains(entrances, tag) })
+		return isUsed && !isInner(rule, stages) && hasNoConditions(rule)
+	}
+	// Where all the traffic goes that no other rule is about. The first such rule counts, as nothing gets past it.
+	rest := object{"type": "field", "network": "tcp,udp"}
+	hasRest := false
+	if at := slices.IndexFunc(config.Routing.Rules, isGeneral); at >= 0 {
+		rule := config.Routing.Rules[at]
+		if balancer := text(rule["balancerTag"]); balancer != "" {
+			rest["balancerTag"], hasRest = balancer, true
+		} else if tag := text(rule["outboundTag"]); actions[tag] == toProxy {
+			rest["outboundTag"], hasRest = tag, true
+			first = slices.IndexFunc(outbounds, func(outbound map[string]any) bool { return textOf(outbound["tag"]) == tag })
+		}
+	}
 	outbounds[0], outbounds[first] = outbounds[first], outbounds[0]
 	main := outbounds[0]
-	server := &Server{Name: strings.TrimSpace(config.Remarks), Type: xrayNames[textOf(main["protocol"])], JSON: true}
-	server.Address, server.Port = xrayAddress(main)
-	if server.Name == "" {
-		server.Name = textOf(main["tag"])
-	}
-	balancer := ""
+	server := newXray(main, strings.TrimSpace(config.Remarks))
 	inner := []any{}
+	last := ""        // of the balancers that rules lead to
+	var partial []any // these rules, when the rest goes elsewhere
 	for _, item := range config.Routing.Rules {
 		if isInner(item, stages) {
 			if rule := withoutGeo(item); rule != nil {
@@ -339,17 +366,26 @@ func (d *document) addXray(data []byte) {
 			continue
 		}
 		if tag := text(item["balancerTag"]); tag != "" {
-			balancer = tag // the last one is for all the rest
+			last = tag
+			if !isGeneral(item) {
+				if rule := withoutGeo(item); rule != nil {
+					delete(rule, "inboundTag") // the ways in of the provider are not there
+					partial = append(partial, rule)
+				}
+			}
 			continue
 		}
 		if rule, ok := xrayRule(item, actions); ok {
 			server.Rules = append(server.Rules, rule)
 		}
 	}
-	if balancer != "" && len(config.Routing.Balancers) > 0 {
+	if !hasRest && last != "" {
+		rest["balancerTag"], partial = last, nil
+	}
+	if len(config.Routing.Balancers) > 0 && (rest["balancerTag"] != nil || len(partial) > 0) {
 		full := object{"outbounds": outbounds, "routing": object{
 			"balancers": config.Routing.Balancers,
-			"rules":     append(inner, object{"type": "field", "network": "tcp,udp", "balancerTag": balancer}),
+			"rules":     append(append(inner, partial...), rest),
 		}}
 		if config.Observatory != nil {
 			full["observatory"] = config.Observatory
@@ -360,8 +396,77 @@ func (d *document) addXray(data []byte) {
 		server.Xray = mustJSON(full)
 	} else {
 		server.Xray = mustJSON(neededOutbounds(outbounds))
+		if isAlone {
+			d.addAll(outbounds, server)
+			return
+		}
 	}
 	d.add(server, nil)
+}
+
+func newXray(outbound map[string]any, name string) *Server {
+	server := &Server{Name: name, Type: xrayNames[textOf(outbound["protocol"])], JSON: true}
+	server.Address, server.Port = xrayAddress(outbound)
+	if server.Name == "" {
+		server.Name = textOf(outbound["tag"])
+	}
+	return server
+}
+
+// addAll makes a server of each outbound that leads to one, except for those that others dial through. The first is there already.
+func (d *document) addAll(outbounds []map[string]any, first *Server) {
+	isLink := make(map[string]bool)
+	for _, outbound := range outbounds {
+		for _, tag := range dialsThrough(outbound) {
+			isLink[tag] = isLink[tag] || tag != textOf(outbound["tag"])
+		}
+	}
+	servers := []*Server{first}
+	for i, outbound := range outbounds[1:] {
+		if tag := textOf(outbound["tag"]); xrayNames[textOf(outbound["protocol"])] == "" || isLink[tag] {
+			continue
+		}
+		server := newXray(outbound, "")
+		order := slices.Concat(outbounds[i+1:i+2], outbounds[:i+1], outbounds[i+2:])
+		server.Xray, server.Rules = mustJSON(neededOutbounds(order)), first.Rules
+		servers = append(servers, server)
+	}
+	if tag := textOf(outbounds[0]["tag"]); len(servers) > 1 && tag != "" {
+		first.Name = tag // the name of the whole says nothing about one of many
+	}
+	for _, server := range servers {
+		if server.Name == "" {
+			server.Name = net.JoinHostPort(server.Address, strconv.Itoa(server.Port))
+		}
+		d.add(server, nil)
+	}
+}
+
+// hasNoConditions does not look at where the traffic has come in.
+func hasNoConditions(rule map[string]json.RawMessage) bool {
+	for key := range rule {
+		switch key {
+		case "type", "ruleTag", "domainMatcher", "outboundTag", "balancerTag", "inboundTag":
+		case "network":
+			if !isAnyNetwork(rule[key]) {
+				return false
+			}
+		case "port":
+			if ports := text(rule[key]); ports != "0-65535" && ports != "1-65535" {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func isAnyNetwork(value json.RawMessage) bool {
+	var networks any
+	_ = json.Unmarshal(value, &networks)
+	names := textsOf(networks)
+	return slices.Contains(names, "tcp") && slices.Contains(names, "udp")
 }
 
 // isInner tells whether a rule is only about traffic that has come through a loopback: "of these servers first, or else of those". Such rules
@@ -415,17 +520,19 @@ func neededOutbounds(outbounds []map[string]any) []map[string]any {
 	needed := outbounds[:1:1]
 	seen := map[string]bool{textOf(outbounds[0]["tag"]): true}
 	for i := 0; i < len(needed); i++ {
-		for _, tag := range []string{
-			textOf(dig(needed[i], "proxySettings", "tag")),
-			textOf(dig(needed[i], "streamSettings", "sockopt", "dialerProxy")),
-		} {
-			if next := byTag[tag]; tag != "" && next != nil && !seen[tag] {
+		for _, tag := range dialsThrough(needed[i]) {
+			if next := byTag[tag]; next != nil && !seen[tag] {
 				seen[tag] = true
 				needed = append(needed, next)
 			}
 		}
 	}
 	return needed
+}
+
+func dialsThrough(outbound map[string]any) []string {
+	tags := []string{textOf(dig(outbound, "proxySettings", "tag")), textOf(dig(outbound, "streamSettings", "sockopt", "dialerProxy"))}
+	return slices.DeleteFunc(tags, func(tag string) bool { return tag == "" })
 }
 
 func dig(value any, keys ...string) any {
@@ -461,6 +568,10 @@ func xrayRule(item map[string]json.RawMessage, actions map[string]string) (Rule,
 	for key := range item {
 		switch key {
 		case "type", "outboundTag", "ruleTag", "domain", "ip", "domainMatcher":
+		case "network":
+			if !isAnyNetwork(item[key]) {
+				return rule, false
+			}
 		default:
 			return rule, false
 		}
@@ -550,8 +661,11 @@ func clashServer(p map[string]any) (*Server, error) {
 	if get("tls") == "true" {
 		s.security = "tls"
 	}
+	if pins := get("fingerprint"); len(pinsOf(pins)) > 0 && (s.security == "tls" || !slices.Contains([]string{"vless", "vmess", "http"}, get("type"))) {
+		s.pinned = pins // of the certificate, not of a browser
+	}
 	if key := textOf(dig(p["reality-opts"], "public-key")); key != "" {
-		s.security, s.publicKey, s.shortID = "reality", key, textOf(dig(p["reality-opts"], "short-id"))
+		s.security, s.publicKey, s.shortID, s.pinned = "reality", key, textOf(dig(p["reality-opts"], "short-id")), ""
 	}
 	switch s.network {
 	case "ws":
@@ -573,7 +687,7 @@ func clashServer(p map[string]any) (*Server, error) {
 	}
 	s.normalize()
 	quic := func(alpn ...string) object {
-		l := &link{host: host, query: map[string]string{"sni": get("sni", "servername"), "insecure": get("skip-cert-verify"), "alpn": strings.Join(s.alpn, ",")}}
+		l := &link{host: host, query: map[string]string{"sni": get("sni", "servername"), "insecure": get("skip-cert-verify"), "alpn": strings.Join(s.alpn, ","), "pcs": s.pinned}}
 		return quicTLS(l, alpn...)
 	}
 	server := &Server{Name: name, Address: host, Port: port}

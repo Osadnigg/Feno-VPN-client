@@ -5,6 +5,7 @@ package mobile
 import (
 	"encoding/base64"
 	"encoding/json"
+	"net/url"
 	"strings"
 	"testing"
 )
@@ -80,6 +81,8 @@ proxies:
   - {name: s, type: ss, server: a.example.com, port: 8388, cipher: aes-128-gcm, password: pw}
   - {name: h, type: hysteria2, server: a.example.com, port: 443, password: pw, sni: b.com}
   - {name: t, type: trojan, server: a.example.com, port: 443, password: pw}
+  - {name: pinned, type: hysteria2, server: a.example.com, port: 443, password: pw, fingerprint: "` + pinWithColons + `"}
+  - {name: pinned too, type: trojan, server: a.example.com, port: 443, password: pw, fingerprint: "` + pinWithColons + `"}
   - {name: z, type: unknown, server: a.example.com, port: 443}
 rules: []
 `
@@ -98,7 +101,7 @@ rules: []
 	}{
 		{"lines", lines, []string{"1", "2"}, 0},
 		{"base64", base64.StdEncoding.EncodeToString([]byte(lines)), []string{"1", "2"}, 0},
-		{"clash", clash, []string{"Клэш 1", "r", "s", "h", "t"}, 1},
+		{"clash", clash, []string{"Клэш 1", "r", "s", "h", "t", "pinned", "pinned too"}, 1},
 		{"sing-box", string(mustJSON(sing)), []string{"A", "B"}, 0},
 		{"wireguard", wire, []string{"WireGuard a.example.com"}, 0},
 		{"sip008", `{"version":1,"servers":[{"remarks":"q","server":"a.example.com","server_port":8388,"password":"p","method":"aes-256-gcm"}]}`, []string{"q"}, 0},
@@ -165,7 +168,7 @@ func TestOldXraySettings(t *testing.T) {
 	} {
 		main["tag"] = "proxy"
 		hop := object{"tag": "hop", "protocol": "socks", "settings": object{"servers": []any{object{"address": "127.0.0.1", "port": 1080, "users": []any{object{"user": "u", "pass": "p"}}}}}}
-		d := readDocument(mustJSON(object{"remarks": "x", "outbounds": []any{main, hop, object{"tag": "direct", "protocol": "freedom"}}}))
+		d := readDocument(mustJSON([]any{object{"remarks": "x", "outbounds": []any{main, hop, object{"tag": "direct", "protocol": "freedom"}}}}))
 		if len(d.Servers) != 1 || d.Servers[0].Address != "a.example.com" || d.Servers[0].Port != 443 {
 			t.Fatalf("%s", mustJSON(d))
 		}
@@ -223,9 +226,159 @@ func TestNotes(t *testing.T) {
 		"profile-title": "base64:0J/RgNC+0LLQsNC50LTQtdGA", "subscription-userinfo": "upload=1; download=2; total=10737418240; expire=1893456000",
 		"profile-update-interval": "12", "support-url": "https://t.me/x", "profile-web-page-url": "javascript:alert(1)",
 	}
-	a.readNotes(func(name string) string { return notes[name] })
-	if a.Title != "Провайдер" || a.Up != 1 || a.Down != 2 || a.Total != 10737418240 || a.Expires != 1893456000 || a.Interval != 12 || a.Support == "" || a.Site != "" {
+	a.readNotes(func(names ...string) string { return notes[names[0]] })
+	if !a.HasNotes || a.Title != "Провайдер" || a.Up != 1 || a.Down != 2 || a.Total != 10737418240 || a.Expires != 1893456000 || a.Interval != 12 || a.Support == "" || a.Site != "" {
 		text, _ := json.Marshal(a)
 		t.Errorf("%s", text)
+	}
+}
+
+const (
+	pinWithColons = "0F:1E:2D:3C:4B:5A:69:78:87:96:A5:B4:C3:D2:E1:F0:0F:1E:2D:3C:4B:5A:69:78:87:96:A5:B4:C3:D2:E1:F0"
+	pinInBase64   = "Dx4tPEtaaXiHlqW0w9Lh8A8eLTxLWml4h5altMPS4fA="
+)
+
+// A server with a certificate of its own is known by the hash in its link. Without it the server would be silent.
+func TestPinsOfLinks(t *testing.T) {
+	for _, pin := range []string{pinWithColons, strings.ReplaceAll(pinWithColons, ":", ""), url.QueryEscape(pinInBase64)} {
+		for _, link := range []string{
+			"hysteria2://pw@a.example.com:443?sni=b.com&pinSHA256=" + pin, "tuic://" + id + ":pw@a.example.com:443?pcs=" + pin, "anytls://pw@a.example.com:443?pcs=" + pin,
+		} {
+			server, err := readLink(link)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var outbound map[string]any
+			_ = json.Unmarshal(server.Outbound, &outbound)
+			if pins := textsOf(dig(outbound, "tls", "certificate_sha256")); len(pins) != 1 || pins[0] != pinInBase64 {
+				t.Errorf("%s: %s", link, server.Outbound)
+			}
+			if problem := checkServer(server); problem != "" {
+				t.Errorf("%s: the core refuses it: %s", link, problem)
+			}
+			if _, isChecked, ok := tlsPeer(server); !isChecked || !ok {
+				t.Errorf("%s has all it needs", link)
+			}
+		}
+	}
+	server, _ := readLink("hysteria2://pw@a.example.com:443?pinSHA256=nonsense")
+	if strings.Contains(string(server.Outbound), "certificate_sha256") {
+		t.Errorf("%s", server.Outbound)
+	}
+}
+
+func TestNotesInTheText(t *testing.T) {
+	text := "# profile-title: Имя\n//profile-update-interval: 2d\n#notice: Привет\n#subscription-userinfo: upload=1; total=5\n" + strings.Repeat("trojan://pw@a.example.com:443#x\n", 900)
+	for _, body := range []string{text, base64.StdEncoding.EncodeToString([]byte(text))} {
+		a, top := &answer{document: &document{}}, topOf([]byte(body))
+		a.readNotes(func(names ...string) string { return noteIn(top, names) })
+		if a.Title != "Имя" || a.Interval != 48 || a.Announce != "Привет" || a.Total != 5 || !a.HasNotes {
+			t.Errorf("%s", mustJSON(a))
+		}
+	}
+	for text, want := range map[string]int{"12": 12, "12h": 12, `"1d"`: 24, "7200s": 2, "60s": 1, "0": 0, "-1": 0, "soon": 0, "9000": 8784, "": 0} {
+		if got := hoursIn(text); got != want {
+			t.Errorf("%q: %d hours instead of %d", text, got, want)
+		}
+	}
+}
+
+func TestLinksOfApps(t *testing.T) {
+	const address = "https://sub.example.com/a?token=1"
+	packed := base64.RawURLEncoding.EncodeToString([]byte(address + "#Имя"))
+	for text, want := range map[string]appLink{
+		address:                           {Address: address},
+		" " + address + "#x ":             {Address: address + "#x"},
+		"fenosa://addsub/" + address:      {Address: address},
+		"fenosa://addsub/" + packed:       {Address: address, Name: "Имя"},
+		"happ://add/" + address + "#Name": {Address: address, Name: "Name"},
+		"incy://import/" + address:        {Address: address},
+		"clash://install-config?url=" + url.QueryEscape(address) + "&name=A%20B":  {Address: address, Name: "A B"},
+		"sing-box://import-remote-profile?url=" + url.QueryEscape(address) + "#C": {Address: address, Name: "C"},
+		"clash://install-config?name=D&url=" + address + "&other=2":               {Address: address + "&other=2", Name: "D"},
+		"clash://install-config/?url=https://sub.example.com/b&name=E":            {Address: "https://sub.example.com/b", Name: "E"},
+		"happ://add/https%3A%2F%2Fsub.example.com%2Fb":                            {Address: "https://sub.example.com/b"},
+		"trojan://add@a.example.com:443#x":                                        {},
+		"fenosa://add/" + pack(object{"type": "trojan"}):                          {},
+		"sn://add/" + pack(object{"type": "trojan"}):                              {},
+		"happ://routing/onadd/e30=":                                               {},
+		"https://a.example.com/ https://b.example.com/":                           {},
+		"https://a.example.com/1\nhttps://b.example.com/2":                        {},
+		"text": {},
+	} {
+		if got := openLink(text); got != want {
+			t.Errorf("%s: %s instead of %s", text, mustJSON(got), mustJSON(want))
+		}
+	}
+	for _, text := range []string{"happ://crypt3/abc", "happ://add/", "clash://install-config?name=x", "fenosa://addsub/xyz"} {
+		if got := openLink(text); got.Address != "" || got.Problem == "" {
+			t.Errorf("%s: %s", text, mustJSON(got))
+		}
+	}
+}
+
+func TestRulesOfAWholeConfiguration(t *testing.T) {
+	out := func(tag string, port int) object {
+		return object{"tag": tag, "protocol": "socks", "settings": object{"servers": []any{object{"address": "127.0.0.1", "port": port}}}}
+	}
+	balancers := []any{
+		object{"tag": "video", "selector": []string{"b"}, "strategy": object{"type": "leastPing"}, "fallbackTag": "b"},
+		object{"tag": "all", "selector": []string{"a"}, "strategy": object{"type": "leastPing"}, "fallbackTag": "a"},
+	}
+	inbounds := []any{object{"tag": "socks", "protocol": "socks", "port": 1080}, object{"tag": "api", "protocol": "dokodemo-door"}}
+	youtube := object{"type": "field", "domain": []string{"domain:youtube.com"}, "balancerTag": "video"}
+	read := func(config object) []*Server {
+		t.Helper()
+		servers := readDocument(mustJSON(config)).Servers
+		for _, server := range servers {
+			if problem := checkServer(server); problem != "" {
+				t.Errorf("the core refuses %s: %s", server.Name, problem)
+			}
+		}
+		return servers
+	}
+	rulesOf := func(server *Server) string {
+		var config map[string]any
+		_ = json.Unmarshal(server.Xray, &config)
+		return string(mustJSON(dig(config, "routing", "rules")))
+	}
+	outbounds := []any{out("a", 11), out("b", 12), object{"tag": "direct", "protocol": "freedom"}}
+	config := func(rules ...any) object {
+		return object{"remarks": "x", "inbounds": inbounds, "outbounds": outbounds, "routing": object{"balancers": balancers, "rules": rules}}
+	}
+	const (
+		some = `{"balancerTag":"video","domain":["domain:youtube.com"],"type":"field"}`
+		rest = `{"balancerTag":"all","network":"tcp,udp","type":"field"}`
+	)
+	for i, c := range []struct {
+		rules []any
+		want  string
+		first int
+	}{
+		{[]any{object{"inboundTag": []string{"api"}, "outboundTag": "api"}, youtube, object{"type": "field", "network": "tcp,udp", "balancerTag": "all"}}, "[" + some + "," + rest + "]", 11},
+		// The rule for the rest does not have to be the last one, and may be about the way in.
+		{[]any{object{"inboundTag": []string{"socks"}, "balancerTag": "all"}, youtube}, "[" + some + "," + rest + "]", 11},
+		{[]any{youtube, object{"network": "tcp,udp", "outboundTag": "b"}}, "[" + some + `,{"network":"tcp,udp","outboundTag":"b","type":"field"}]`, 12},
+		// Nothing is said about the rest: the balancer is better than one server.
+		{[]any{object{"domain": []string{"geosite:x"}, "balancerTag": "all"}}, "[" + rest + "]", 11},
+	} {
+		servers := read(config(c.rules...))
+		if len(servers) != 1 || rulesOf(servers[0]) != c.want || servers[0].Port != c.first {
+			t.Errorf("case %d: %s", i, mustJSON(servers))
+		}
+	}
+
+	// One configuration without a balancer: the user chooses. In a list each configuration is one server.
+	through := out("c", 13)
+	through["streamSettings"] = object{"sockopt": object{"dialerProxy": "link"}}
+	many := object{"remarks": "x", "outbounds": []any{out("a", 11), out("b", 12), through, out("link", 14), object{"tag": "direct", "protocol": "freedom"}},
+		"routing": object{"rules": []any{object{"type": "field", "network": "tcp,udp", "domain": []string{"domain:home.example"}, "outboundTag": "direct"}, object{"network": "tcp,udp", "outboundTag": "a"}}}}
+	servers := read(many)
+	if len(servers) != 3 || servers[0].Name != "a" || servers[1].Name != "b" || servers[2].Name != "c" || servers[1].Port != 12 || !strings.Contains(string(servers[2].Xray), `"link"`) ||
+		strings.Contains(string(servers[1].Xray), `"a"`) || len(servers[1].Rules) != 1 {
+		t.Errorf("%s", mustJSON(servers))
+	}
+	if one := readDocument(mustJSON([]any{many})).Servers; len(one) != 1 || one[0].Name != "x" {
+		t.Errorf("%s", mustJSON(one))
 	}
 }
