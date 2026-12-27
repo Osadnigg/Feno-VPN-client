@@ -879,8 +879,16 @@ def program_picker(t):
         app.click(cls="Fenosa::PillButton", text="Запущенные и файлы")
         app.wait(**picker)
         app.type(path.name, a11y="Найти программу")
+        return sample()
+
+    def sample():
         return app.until(lambda: next(((i, row) for i, row in enumerate(app.rows(limit=5000, **picker)["rows"])
                                        if path.name in row["display"]), None), what="sample from traffic history")
+
+    def mark():
+        app.send("row", sel=picker, n=sample()[0])
+        app.key("Space", **picker)
+        return app.wait(**add)["enabled"]
 
     def cancel():
         app.click(cls="QPushButton", text="Отмена", window="Выбрать программы")
@@ -900,12 +908,13 @@ def program_picker(t):
                  "file mode recognizes the saved path")
         cancel()
     app.click(cls="Fenosa::NavButton", text="Без VPN")
-    index, row = open_sample()
+    _, row = open_sample()
     t.expect(not row["checked"] and "Уже добавлено" not in row["display"] and "В списке" not in row["display"],
              "the other direction is independent")
-    app.send("row", sel=picker, n=index)
-    app.key("Space", **picker)
-    t.expect(app.wait(**add)["enabled"], "selecting a new program enables Add")
+    # The list renews itself once, soon after it has opened. A key pressed at that very moment finds no current row.
+    t.expect(any(mark() for _ in range(3)), "selecting a new program enables Add")
+    time.sleep(3)
+    t.expect(sample()[1]["checked"] and app.wait(**add)["enabled"], "the selection outlives the renewal of the list")
     cancel()
 
 
