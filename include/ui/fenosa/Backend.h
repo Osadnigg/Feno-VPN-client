@@ -162,7 +162,7 @@ namespace Fenosa {
         virtual void setMode(Mode mode) = 0;
 
         virtual Test test() const = 0;
-        virtual void testLatency(const QList<int> &ids, bool connectFastest = false) = 0;
+        virtual void testLatency(const QList<int> &ids) = 0;
         virtual void stopTest() = 0;
 
         virtual CheckOptions checkOptions() const = 0;

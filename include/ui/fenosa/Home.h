@@ -32,6 +32,7 @@ namespace Fenosa {
         void layoutControls();
         void press();
         void addTraffic(double down, double up);
+        int stateTop() const; // where the words below the power button begin
         QRectF trafficRect() const;
 
         struct Words {
@@ -50,7 +51,6 @@ namespace Fenosa {
         Toggle *m_proxy;
         Toggle *m_tun;
         PillButton *m_fix;
-        PillButton *m_fastest;
         QList<double> m_down;
         QList<double> m_up;
         Status m_status;

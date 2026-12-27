@@ -81,7 +81,6 @@ class HomePage(activity: MainActivity) : Page(activity) {
     }
     private val trafficRow = kit.row(incoming.at(0, WRAP, 1f), trafficLine.at(kit.dp(64), kit.dp(24)), outgoing.at(0, WRAP, 1f)).apply { visibility = View.GONE }
     private val power = PowerButton(kit)
-    private val fastest = kit.button("Самый быстрый", glyph = Glyph.Bolt) { connectFastest() }
     private val serverDivider = View(activity).apply { setBackgroundColor(c.stroke) }
     private val reload = kit.iconButton(Glyph.Refresh, "Обновить подписку", framed = true) { update() }
     private val pulse = kit.iconButton(Glyph.Signal, "Проверить задержку", framed = true) { measure() }
@@ -161,7 +160,6 @@ class HomePage(activity: MainActivity) : Page(activity) {
             about.at(WRAP, WRAP, top = 2),
             halo.at(height = kit.dp(188)),
             trafficRow.at(bottom = 6),
-            fastest.at(WRAP, WRAP, top = 4),
         ).apply { gravity = Gravity.CENTER_HORIZONTAL }
         val sort = kit.iconButton(Glyph.Sort, "Сортировка серверов", framed = true) { chooseSort() }
         for ((place, button) in listOf(reload, pulse, sort).withIndex()) tools.addView(button.at(0, kit.dp(44), 1f, start = if (place == 0) 0 else 6))
@@ -200,6 +198,7 @@ class HomePage(activity: MainActivity) : Page(activity) {
     private fun usageOf(item: Subscription): String {
         if (item.url.isEmpty()) return "Добавлены вручную"
         if (Refresh.isBusy(item)) return "Обновляем подписку…"
+        if (Measure.isRunning && Measure.all > 1) return "Проверено ${Measure.done} из ${Measure.all}"
         val parts = ArrayList<String>()
         if (item.total > 0) parts += "${sized(item.up + item.down)} из ${sized(item.total)}" else if (item.up + item.down > 0) parts += sized(item.up + item.down)
         if (item.expires > 0) {
@@ -230,9 +229,6 @@ class HomePage(activity: MainActivity) : Page(activity) {
         flag.setImageBitmap(picture)
         flag.visibility = if (picture == null) View.GONE else View.VISIBLE
         tick()
-        fastest.text = if (Measure.isRunning) "Проверяем: ${Measure.done} из ${Measure.all}" else "Самый быстрый"
-        fastest.isEnabled = !Measure.isRunning && Store.shown()?.servers?.isNotEmpty() == true
-        fastest.alpha = if (fastest.isEnabled) 1f else 0.6f
         power.show()
     }
 
@@ -313,17 +309,6 @@ class HomePage(activity: MainActivity) : Page(activity) {
 
     private fun press() {
         if (Link.isOff) activity.connect() else Tunnel.stop(activity)
-    }
-
-    private fun connectFastest() {
-        val item = Store.shown() ?: return
-        Measure.run(item.servers) {
-            val best = item.servers.filter { (Store.ms[it.key] ?: 0) > 0 }.minByOrNull { Store.ms[it.key]!! }
-                ?: return@run activity.say("Ни один сервер не ответил. Проверьте интернет.")
-            if (Link.isUp && Link.server?.key == best.key) return@run
-            Store.select(item, best)
-            activity.connect()
-        }
     }
 
     private fun update() {

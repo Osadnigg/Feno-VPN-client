@@ -73,16 +73,7 @@ namespace Fenosa {
     Hero::Hero(Backend *backend, QWidget *parent)
         : QWidget(parent), m_backend(backend), m_power(new PowerButton(this)),
           m_modes(new QWidget(this)),
-          m_fix(new PillButton(Glyph::Refresh, tr("Применить"), false, this)),
-          m_fastest(new PillButton(Glyph::Bolt, tr("Самый быстрый"), false, this)) {
-        m_fastest->setToolTip(tr("Проверить все серверы подписки и подключиться к серверу с минимальным пингом"));
-        m_fastest->setAccessibleDescription(m_fastest->toolTip());
-        connect(m_fastest, &QAbstractButton::clicked, this, [this] {
-            QList<int> ids;
-            for (const auto &server : m_backend->servers()) ids.append(server.id);
-            m_backend->testLatency(ids, true);
-        });
-        connect(m_backend, &Backend::testChanged, this, &Hero::sync);
+          m_fix(new PillButton(Glyph::Refresh, tr("Применить"), false, this)) {
         connect(m_backend, &Backend::serversReset, this, &Hero::sync);
         auto *modes = new QVBoxLayout(m_modes);
         modes->setContentsMargins(0, 0, 0, 0);
@@ -135,7 +126,6 @@ namespace Fenosa {
         }
         using Look = PowerButton::Look;
         const bool busy = m_status.link == Link::Connecting || m_status.link == Link::Stopping || (on && m_status.proof == Proof::Checking);
-        m_fastest->setEnabled(!busy && m_backend->test().kind == Test::Kind::None && m_status.serverId >= 0);
         m_power->setLook(busy ? Look::Busy : on ? (m_status.proof == Proof::Silent ? Look::Doubt : Look::On) : Look::Off);
         const QString action = m_status.link == Link::Off ? tr("Подключиться") : m_status.link == Link::Connecting ? tr("Отменить подключение") : tr("Отключиться");
         m_power->setAccessibleName(action);
@@ -162,7 +152,7 @@ namespace Fenosa {
         }
         if (isVisible() && !window()->isMinimized()) {
             // Samples only change the elapsed time, rates and graph.
-            const int top = m_fastest->geometry().bottom() + 70;
+            const int top = stateTop() + 60;
             update(0, top, width(), m_modes->y() - top);
         }
     }
@@ -215,8 +205,10 @@ namespace Fenosa {
         return w;
     }
 
+    int Hero::stateTop() const { return m_power->geometry().bottom() + 16; }
+
     QRectF Hero::trafficRect() const {
-        const qreal top = m_fastest->geometry().bottom() + 114;
+        const qreal top = stateTop() + 104;
         return {20, top, width() - 40.0, std::min(80.0, m_modes->y() - top - 12)};
     }
 
@@ -229,12 +221,10 @@ namespace Fenosa {
         if (!m_fix->isHidden()) m_fix->move(center - m_fix->width() / 2, bottom + 8);
         const int modeHeight = m_modes->sizeHint().height();
         m_modes->setGeometry(18, bottom - modeHeight, width() - 36, modeHeight);
-        m_fastest->adjustSize();
-        const int powerSize = std::clamp(std::min(width() / 2, bottom - modeHeight - 230), 86, 220);
-        const int margin = std::max(4, (bottom - modeHeight - powerSize - 240) / 2);
+        const int powerSize = std::clamp(std::min(width() / 2, bottom - modeHeight - 194), 86, 220);
+        const int margin = std::max(4, (bottom - modeHeight - powerSize - 204) / 2);
         m_power->setFixedSize(powerSize, powerSize);
         m_power->move(center - powerSize / 2, margin);
-        m_fastest->move(center - m_fastest->width() / 2, margin + powerSize + 4);
     }
 
     void Hero::paintEvent(QPaintEvent *event) {
@@ -249,7 +239,7 @@ namespace Fenosa {
         p.drawPath(card);
 
         // A family of contour lines fades before the status label.
-        const qreal horizon = m_fastest->y() + 20;
+        const qreal horizon = stateTop() - 2;
         if (event->rect().top() <= horizon) {
             p.save();
             p.setClipPath(card);
@@ -261,7 +251,7 @@ namespace Fenosa {
         const bool traffic = m_status.link == Link::On && !m_down.isEmpty() && trafficRect().height() >= 18;
         const qreal x = 14;
         const qreal room = width() - 2 * x;
-        const qreal y = m_fastest->geometry().bottom() + 10;
+        const qreal y = stateTop();
 
         // State.
         const QFont state = Fenosa::font(12, QFont::DemiBold);

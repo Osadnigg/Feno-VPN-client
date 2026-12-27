@@ -218,7 +218,6 @@ namespace Fenosa {
     }
 
     void EngineBackend::showSubscription(int id) {
-        m_fastestGroup = -1;
         if (groups().GetGroup(id) == nullptr) return;
         if (settings().current_group != id) {
             settings().current_group = id;
@@ -451,7 +450,6 @@ namespace Fenosa {
     }
 
     void EngineBackend::choose(int id) {
-        m_fastestGroup = -1;
         const auto state = connection()->connectionState();
         if (m_wanted < 0 && (state == Engine::ConnectionState::Idle || (state == Engine::ConnectionState::Stopping && m_stopAsked))) {
             m_chosen = id;
@@ -463,7 +461,6 @@ namespace Fenosa {
     }
 
     void EngineBackend::connectTo(int id) {
-        m_fastestGroup = -1;
         if (profiles().GetProfileBriefs({id}).isEmpty()) return emit notice(tr("Этого сервера уже нет в списке."), Tone::Bad);
         m_chosen = id;
         m_error.clear();
@@ -532,7 +529,6 @@ namespace Fenosa {
     }
 
     void EngineBackend::disconnectNow() {
-        m_fastestGroup = -1;
         m_wanted = -1;
         m_stopAsked = true;
         m_error.clear();
@@ -724,7 +720,6 @@ namespace Fenosa {
     }
 
     void EngineBackend::setMode(Mode mode) {
-        m_fastestGroup = -1;
         if (mode == m_mode) return;
         const Mode before = m_mode;
         // Stored first: the rights may come with a restart of the program, which then opens in the new mode.
@@ -743,11 +738,10 @@ namespace Fenosa {
 
     // ---- Tests ----
 
-    void EngineBackend::testLatency(const QList<int> &ids, bool connectFastest) {
+    void EngineBackend::testLatency(const QList<int> &ids) {
         if (ids.isEmpty()) return;
         auto *tests = Engine::host()->tests();
         if (m_test.kind != Test::Kind::None || tests->isRunning()) return emit notice(tr("Другая проверка ещё идёт."), Tone::Neutral);
-        m_fastestGroup = connectFastest ? subscription() : -1;
         const auto fresh = std::make_shared<QSet<int>>();
         m_test = {Test::Kind::Latency, 0, static_cast<int>(ids.size()), false};
         emit testChanged();
@@ -760,7 +754,6 @@ namespace Fenosa {
 
     void EngineBackend::finishTest(const QList<int> &ids, const QSet<int> &fresh) {
         const bool stopped = m_test.stopping || Engine::host()->tests()->stopRequested();
-        const int autoGroup = std::exchange(m_fastestGroup, -1);
         m_test = {};
         {
             QMutexLocker lock(&m_liveLock);
@@ -770,22 +763,12 @@ namespace Fenosa {
         emit serversChanged(ids);
         if (stopped) return emit notice(tr("Проверка задержки остановлена."), Tone::Neutral);
         int answered = 0, offline = 0, silent = 0;
-        int best = -1, lowest = 0;
         for (const auto &brief : profiles().GetProfileBriefs(ids)) {
             // A skipped or cancelled probe can still have a low ping saved from a previous run.
             if (brief.latency == Configs::kLatencyInconclusive) { ++offline; continue; }
             if (!fresh.contains(brief.id)) continue;
-            if (brief.gid == autoGroup && brief.latency > 0 && (best < 0 || brief.latency < lowest)) {
-                lowest = brief.latency;
-                best = brief.id;
-            }
             if (brief.latency > 0 || brief.latency == Configs::kLatencyConnectOnly) ++answered;
             else if (brief.latency < 0) ++silent;
-        }
-        if (autoGroup >= 0 && subscription() == autoGroup) {
-            if (best < 0) return emit notice(tr("Не удалось измерить пинг ни одного сервера. Подключение не изменено."), Tone::Bad);
-            connectTo(best);
-            return;
         }
         if (answered + silent + offline == 0) emit notice(tr("Проверка не запустилась. Попробуйте ещё раз."), Tone::Bad);
         else if (offline > 0 && answered == 0) emit notice(tr("Похоже, нет интернета: проверить серверы не вышло."), Tone::Bad);
@@ -793,7 +776,6 @@ namespace Fenosa {
     }
 
     void EngineBackend::stopTest() {
-        m_fastestGroup = -1;
         if (m_test.kind == Test::Kind::None || m_test.stopping) return;
         m_test.stopping = true;
         emit testChanged();

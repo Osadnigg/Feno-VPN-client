@@ -48,7 +48,7 @@ namespace Fenosa {
         void setMode(Mode mode) override;
 
         Test test() const override { return m_test; }
-        void testLatency(const QList<int> &ids, bool connectFastest = false) override;
+        void testLatency(const QList<int> &ids) override;
         void stopTest() override;
 
         CheckOptions checkOptions() const override;
@@ -117,7 +117,6 @@ namespace Fenosa {
         bool m_seenProxy = false;
 
         Test m_test;
-        int m_fastestGroup = -1;
         QSet<int> m_updating;
         QMutex m_liveLock;
         Test m_live;

@@ -163,8 +163,7 @@ object Measure {
         test?.cancel()
     }
 
-    /** [finished] is called only when the test came to its end. */
-    fun run(servers: List<Server>, finished: () -> Unit = {}) {
+    fun run(servers: List<Server>) {
         if (isRunning || servers.isEmpty()) return
         val mine = ServerTest()
         test = mine
@@ -196,14 +195,13 @@ object Measure {
                 }
             }
         }
-        Core.background({ mine.latency(Phone, list, Core.TEST_ADDRESS, 5000, Core.mozilla, listener) }) { result ->
+        Core.background({ mine.latency(Phone, list, Core.TEST_ADDRESS, 5000, Core.mozilla, listener) }) {
             Core.main.removeCallbacks(redraw)
             isRunning = false
             test = null
             waiting.clear()
             Store.save()
             news.tell()
-            if (result.isSuccess) finished()
         }
     }
 }

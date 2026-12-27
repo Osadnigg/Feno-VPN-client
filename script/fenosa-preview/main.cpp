@@ -126,10 +126,8 @@ public:
     void setMode(Mode mode) override { now.mode = mode; emit statusChanged(); }
     Test test() const override { return running; }
     QList<int> tested;
-    bool automatic = false;
-    void testLatency(const QList<int> &ids, bool fastest = false) override {
+    void testLatency(const QList<int> &ids) override {
         tested = ids;
-        automatic = fastest;
         running.kind = Test::Kind::Latency;
         emit latencyPending(ids);
         emit testChanged();
@@ -197,7 +195,7 @@ int main(int argc, char **argv) {
             return 1;
         }
     }
-    // Auto-connect always probes the whole subscription, regardless of filter or sort order.
+    // The latency check asks the servers that the list shows, in their order.
     {
         Fake fake;
         fake.fill(4);
@@ -218,8 +216,11 @@ int main(int argc, char **argv) {
         };
         if (model->shownIds() != QList<int>{3, 1, 2, 4}) qFatal("Incorrect initial latency order");
         model->setQuery("DE");
-        if (model->rowCount() != 1 || !click("Самый быстрый") || !fake.automatic || fake.tested != QList<int>{1, 2, 3, 4})
-            qFatal("Fastest did not request every server");
+        if (model->rowCount() != 1 || !click("Проверить задержку") || fake.tested != QList<int>{1}) qFatal("The check did not ask only what the filter shows");
+        fake.stopTest();
+        model->setQuery("");
+        if (!click("Проверить задержку") || fake.tested != QList<int>{3, 1, 2, 4}) qFatal("The check did not ask every server");
+        model->setQuery("DE");
         model->setQuery("");
         fake.list[3].latency = 3;
         for (const int id : model->shownIds())
