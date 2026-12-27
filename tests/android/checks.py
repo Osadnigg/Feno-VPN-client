@@ -1071,35 +1071,48 @@ class Checks:
         return re.search(r"versionName=(\S+)", self.phone.shell(f"dumpsys package {APP}"))[1]
 
     def pictures(self):
-        """Pictures for the page on GitHub. Not a check, so only by name, and alone."""
+        """Pictures for the page on GitHub in both themes. Not a check, so only by name, and alone. The servers answer as late as the workflow makes them."""
         p = self.phone
-        self.provider.title = "Моя подписка"
-        self.provider.links = [f"socks5://{self.options.host}:1080#{name}" for name in (
-            "🇳🇱 Нидерланды", "🇩🇪 Германия", "🇫🇮 Финляндия", "🇸🇪 Швеция", "🇵🇱 Польша", "🇫🇷 Франция", "🇺🇸 США", "🇯🇵 Япония")]
+        places = {"Германия Reality": "Германия · Франкфурт", "Нидерланды VMess": "Нидерланды · Амстердам", "Финляндия Trojan": "Финляндия · Хельсинки", "Швеция Hysteria":
+                  "Швеция · Стокгольм", "Польша TUIC": "Польша · Варшава", "Франция Shadowsocks": "Франция · Париж", "США XHTTP": "США · Нью-Йорк"}
+        links = []
+        for link in self.provider.links[1:]:
+            vmess = link.startswith("vmess://")
+            if vmess:
+                link = base64.b64decode(link[8:]).decode()
+                link = json.dumps(json.loads(link), ensure_ascii=False)
+            for name, place in places.items():
+                link = link.replace(name, place)
+            links.append("vmess://" + base64.b64encode(link.encode()).decode() if vmess else link)
+        self.provider.title, self.provider.links = "Северный ветер", links
         p.open()
         p.tap("Добавить подписку" if p.find("Добавить подписку") else "Список подписок")
         p.tap("Ссылка или ключ от провайдера")
         p.type("http://127.0.0.1:8000/sub")
         time.sleep(3)
         p.tap("Добавить")
-        p.wait("Моя подписка", 30)
+        p.wait("Северный ветер", 30)
         p.shell("settings put global sysui_demo_allowed 1")
-        for command in ("enter", "clock -e hhmm 1200", "notifications -e visible false", "battery -e level 100 -e plugged false"):
+        for command in ("enter", "clock -e hhmm 1200", "notifications -e visible false", "battery -e level 100 -e plugged false", "network -e wifi show -e level 4 -e fully true"):
             p.shell("am broadcast -a com.android.systemui.demo -e command " + command)
-        p.tap("Проверить задержку")
-        time.sleep(4)
-        self.pick("Нидерланды")
+        p.tap("Проверить задержку", wait=8)
+        p.wait("Проверить задержку", 60)
+        self.pick("Германия · Франкфурт")
         self.to_the_top()
-        time.sleep(1)
-        p.shot("picture-off")
-        p.tap("Подключиться", wait=1.5)
-        self.consent()
-        p.wait(re.compile("^Подключено"), 40)
-        time.sleep(3)
-        p.shot("picture-on")
-        self.page("Без VPN")
-        time.sleep(1)
-        p.shot("picture-lists")
+        print("    " + json.dumps([n["about"] for n in p.look() if re.search(r"\d мс", n["about"])], ensure_ascii=False), flush=True)
+        for connected in (False, True):
+            if connected:
+                p.tap("Подключиться", wait=1.5)
+                self.consent()
+                self.connected(40)
+                time.sleep(4)
+            for theme, night in (("dark", "yes"), ("light", "no")):
+                p.shell(f"cmd uimode night {night}")
+                time.sleep(5)
+                p.open()
+                self.to_the_top()
+                time.sleep(2)
+                p.shot(f"picture-{'on' if connected else 'off'}-{theme}")
 
     def update(self):
         """An older Feno offers the new version by itself, installs it, and everything stays as it was."""

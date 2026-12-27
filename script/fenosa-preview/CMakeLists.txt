@@ -20,7 +20,9 @@ endif ()
 target_sources(preview PRIVATE ${ROOT}/res/EmojiFontWin.qrc)
 target_include_directories(preview PRIVATE ${ROOT})
 target_link_libraries(preview PRIVATE Qt6::Widgets)
-target_compile_options(preview PRIVATE -Wall -Wextra)
+if (NOT MSVC)
+    target_compile_options(preview PRIVATE -Wall -Wextra)
+endif ()
 
 # Redraws the program and tray icons: run from the repository root.
 add_executable(icons ../fenosa-icons.cpp ${ROOT}/src/ui/fenosa/Style.cpp ${ROOT}/include/ui/fenosa/Style.h)
