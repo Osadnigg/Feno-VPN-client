@@ -1140,7 +1140,7 @@ class Checks:
                 time.sleep(5)
                 p.open()
                 self.to_the_top()
-                time.sleep(2)
+                time.sleep(6) # until the bar beside the list is gone
                 p.shot(f"picture-{'on' if connected else 'off'}-{theme}")
 
     def update(self):
