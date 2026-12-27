@@ -19,6 +19,11 @@ namespace Subscription {
         // Whether a document brings servers whose certificates may be meant to be pinned.
         static bool mayComplete(const QByteArray &document);
 
+        // Whether a server from a link may stand for more than its one address. A provider gives such a link for a server that chooses the best
+        // of many by itself, and the address in it need not answer; the configurations have all of them.
+        static bool mayStandForMany(const Configs::Profile &server);
+        static bool mayStandForMany(const QByteArray &document);
+
         // From configurations of Xray. Anything else brings nothing.
         void learn(const QByteArray &configs);
         // From a server that was completed before, for the time when the provider does not send its configurations.

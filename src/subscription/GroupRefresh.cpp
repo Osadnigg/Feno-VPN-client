@@ -30,6 +30,17 @@ namespace Subscription {
     namespace {
         using Failure = UpdateOutcome::Failure;
 
+        // The rules of a provider that name sites or addresses. What leads from one choice of servers to the next has to stay.
+        QJsonObject withoutProviderRules(QJsonObject routing) {
+            QJsonArray kept;
+            for (const auto &item : routing["rules"].toArray()) {
+                const auto rule = item.toObject();
+                if (rule.contains(QLatin1String("balancerTag")) || rule.contains(QLatin1String("inboundTag"))) kept.append(rule);
+            }
+            routing["rules"] = kept;
+            return routing;
+        }
+
         // Whether the text may become the name of a group by itself: short, and neither an address nor markup.
         bool isFitName(const QString &name, const QUrl &address) {
             constexpr qsizetype longest = 80;
@@ -112,9 +123,10 @@ namespace Subscription {
         if (wantsRouting) download.routing = RoutingOf(download);
         const bool lacksRouting = wantsRouting && download.routing.isEmpty();
         const bool lacksPins = ServerTwins::mayComplete(download.body);
+        const bool lacksChoices = ServerTwins::mayStandForMany(download.body);
         QByteArray alternate;
-        if ((lacksRouting || lacksPins) && !identity.userAgent.startsWith(QLatin1String("Happ/"), Qt::CaseInsensitive)) {
-            const auto routing = AskForRouting(url, identity, &alternate, lacksPins);
+        if ((lacksRouting || lacksPins || lacksChoices) && !identity.userAgent.startsWith(QLatin1String("Happ/"), Qt::CaseInsensitive)) {
+            const auto routing = AskForRouting(url, identity, &alternate, lacksPins || lacksChoices);
             if (lacksRouting) download.routing = routing;
             if (group->url.trimmed() != url || wantsRouting != group->import_sub_route) {
                 outcome.failure = Failure::Fetch;
@@ -123,8 +135,8 @@ namespace Subscription {
             }
             twins.learn(alternate);
         }
-        if (lacksRouting) {
-            // Only unambiguous leastPing entries can replace a single VLESS link.
+        if (lacksChoices) {
+            // Only an unambiguous entry that chooses the best server by itself can replace a single VLESS link.
             // Never bring across unrelated listeners, file logging or API configuration.
             QSet<QString> seen, repeated;
             for (const auto &entry : QJsonDocument::fromJson(alternate).array()) {
@@ -135,11 +147,13 @@ namespace Subscription {
                 seen.insert(name);
                 const auto balancers = config["routing"].toObject()["balancers"].toArray();
                 if (!std::any_of(balancers.begin(), balancers.end(), [](const QJsonValue &b) {
-                    return b.toObject()["strategy"].toObject()["type"].toString() == QLatin1String("leastPing");
+                    const auto strategy = b.toObject()["strategy"].toObject()["type"].toString();
+                    return strategy == QLatin1String("leastPing") || strategy == QLatin1String("leastLoad");
                 })) continue;
                 QJsonObject safe;
                 for (const auto key : {"remarks", "inbounds", "outbounds", "routing", "dns", "observatory", "burstObservatory"})
                     if (config.contains(key)) safe.insert(key, config[key]);
+                if (!wantsRouting) safe["routing"] = withoutProviderRules(safe["routing"].toObject());
                 ReadDocument(QJsonDocument(QJsonArray{safe}).toJson(QJsonDocument::Compact),
                              {.server = [&](ServerPtr p) { if (p->Custom()) balanced.insert(name, p); }});
             }
@@ -318,7 +332,7 @@ namespace Subscription {
         LogForUser(QStringLiteral(">>>>>>>> ") + QObject::tr("Processing subscription data..."));
         ReadDocument(std::move(download.body), {.server = [&](ServerPtr server) {
                                                     twins.complete(*server);
-                                                    if (server->XrayVLESS()) server = balanced.value(server->outbound->name, server);
+                                                    if (ServerTwins::mayStandForMany(*server)) server = balanced.value(server->outbound->name, server);
                                                     const auto content = byCountry || !saved.isEmpty() ? ContentOf(*server) : QByteArray();
                                                     if (byCountry) contents << content;
                                                     if (passes(*server, content)) intake.add(server, content);

@@ -17,6 +17,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -107,7 +108,7 @@ func isLoopback(host string) bool {
 
 // FetchSubscription asks the provider. headers is a JSON object; what is in it goes only to the host of the address.
 func (e *Engine) FetchSubscription(address string, headers string, mozilla bool) string {
-	result, err := anyWay(e, func(dial dialFunc) (*answer, error) { return fetchWithPins(address, headers, mozilla, dial) })
+	result, err := anyWay(e, func(dial dialFunc) (*answer, error) { return fetchComplete(address, headers, mozilla, dial) })
 	if err != nil {
 		// The address is a secret, and errors of Go repeat it.
 		var failed *url.Error
@@ -149,25 +150,28 @@ func (s badStatus) mayBeAboutTheApp() bool {
 
 var knownNames = []string{"INCY/2.1.0", nameWithConfigs}
 
-// fetchWithPins asks a second time when the first answer leaves open how to tell a server from an impostor. Without a second answer the first
-// one is good enough.
-func fetchWithPins(address, headers string, mozilla bool, dial dialFunc) (*answer, error) {
-	result, err := fetchByKnownName(address, headers, mozilla, dial)
-	if err != nil || !lacksPins(result.Servers) {
+// fetchComplete asks a second time when the links in the first answer may leave open how to tell a server from an impostor, or which servers one
+// that chooses by itself has. Without a second answer the first one is good enough.
+func fetchComplete(address, headers string, mozilla bool, dial dialFunc) (*answer, error) {
+	result, name, err := fetchByKnownName(address, headers, mozilla, dial)
+	if err != nil || name == nameWithConfigs || !lacksPins(result.Servers) && !slices.ContainsFunc(result.Servers, mayStandForMany) {
 		return result, err
 	}
 	extra := map[string]string{}
 	_ = json.Unmarshal([]byte(headers), &extra)
 	extra["User-Agent"] = nameWithConfigs
 	if other, problem := fetchSubscription(address, string(mustJSON(extra)), mozilla, dial); problem == nil {
-		completeByTwins(result.Servers, other.Servers)
+		if lacksPins(result.Servers) {
+			completeByTwins(result.Servers, other.Servers)
+		}
+		completeByChoosers(result.Servers, other.Servers)
 	}
 	return result, nil
 }
 
 // fetchByKnownName asks under the name of Feno. Some providers serve only the apps they know by name, and the others get an error that looks like
-// a breakdown. Such a provider is asked again under names that providers know.
-func fetchByKnownName(address, headers string, mozilla bool, dial dialFunc) (*answer, error) {
+// a breakdown. Such a provider is asked again under names that providers know. The name that the answer is for comes with it, empty for that of Feno.
+func fetchByKnownName(address, headers string, mozilla bool, dial dialFunc) (*answer, string, error) {
 	result, err := fetchSubscription(address, headers, mozilla, dial)
 	var status badStatus
 	// Some providers answer an unknown app with HTTP 200 and a subscription made
@@ -178,7 +182,7 @@ func fetchByKnownName(address, headers string, mozilla bool, dial dialFunc) (*an
 		appSpecific = true
 	}
 	if !appSpecific {
-		return result, err
+		return result, "", err
 	}
 	extra := map[string]string{}
 	_ = json.Unmarshal([]byte(headers), &extra)
@@ -188,13 +192,13 @@ func fetchByKnownName(address, headers string, mozilla bool, dial dialFunc) (*an
 		other, problem := fetchSubscription(address, string(mustJSON(extra)), mozilla, dial)
 		// A refusal with a reason tells the user more than the silent one.
 		if (problem == nil && other != nil && len(other.Servers) > 0) || errors.Is(problem, errDeviceLimit) || errors.Is(problem, errNeedsDevice) {
-			return other, problem
+			return other, name, problem
 		}
 	}
 	if status >= 500 && !hasDevice {
-		return nil, fmt.Errorf("%w Возможно, ему нужен ID устройства: включите его и повторите.", err)
+		return nil, "", fmt.Errorf("%w Возможно, ему нужен ID устройства: включите его и повторите.", err)
 	}
-	return result, err
+	return result, "", err
 }
 
 func fetchSubscription(address, headers string, mozilla bool, dial dialFunc) (*answer, error) {

@@ -52,6 +52,17 @@ namespace Subscription {
         return found;
     }
 
+    bool ServerTwins::mayStandForMany(const Configs::Profile &server) {
+        return server.XrayVLESS() != nullptr || server.VLESS() != nullptr;
+    }
+
+    bool ServerTwins::mayStandForMany(const QByteArray &document) {
+        if (!QJsonDocument::fromJson(document).isNull()) return false; // these are the configurations
+        bool found = false;
+        ReadDocument(document, {.server = [&found](const std::shared_ptr<Configs::Profile> &server) { found = found || mayStandForMany(*server); }});
+        return found;
+    }
+
     void ServerTwins::add(const QString &key, const Twin &twin) {
         const auto known = twins.find(key);
         if (known == twins.end()) {
