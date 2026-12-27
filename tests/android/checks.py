@@ -712,10 +712,13 @@ class Checks:
         if p.api < 29:
             return print("    this Android has no dark theme of its own")
         wrong = []
-        for night, wanted in (("yes", "dark"), ("no", "light")):
+        for night, wanted in (("yes", "dark"), ("no", "light"), ("yes", "dark")):
             p.shell(f"cmd uimode night {night}")
-            time.sleep(3)
-            for again in (False, True): # a launcher may keep the picture until it starts anew
+            for again in range(8):
+                time.sleep(3)
+                if again == 4: # the phone may have put Feno to sleep: then it tells the launcher as soon as it is awake
+                    p.open()
+                    time.sleep(3)
                 p.shell("input keyevent 3")
                 time.sleep(2)
                 width, height = p.size()
@@ -726,14 +729,12 @@ class Checks:
                 # The letter is in the middle of the picture, so its edge is asked at several places.
                 found = [p.colour(node["place"], across, down) for across, down in ((.34, .22), (.66, .5), (.5, .14))]
                 got = "dark" if all(max(c) < 70 for c in found) else "light" if all(min(c) > 200 for c in found) else "neither"
-                print(f"    the system is {wanted}, the icon is {got} {found}{', the launcher has started anew' if again else ''}", flush=True)
+                print(f"    the system is {wanted}, the icon is {got} {found}{', after Feno was opened' if again > 3 else ''}", flush=True)
                 if got == wanted:
                     break
-                launcher = p.shell("cmd package resolve-activity --brief -c android.intent.category.HOME -a android.intent.action.MAIN").splitlines()[-1].split("/")[0]
-                p.shell(f"am force-stop {launcher}")
-                time.sleep(4)
             else:
                 wrong.append(f"{wanted}: {got}")
+        p.shell("cmd uimode night no")
         p.open()
         if wrong:
             raise Failed("the icon does not follow the system: " + "; ".join(wrong))

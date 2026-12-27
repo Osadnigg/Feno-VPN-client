@@ -107,5 +107,9 @@
         <receiver
             android:name=".InstallResult"
             android:exported="false" />
+        <receiver
+            android:name=".Night"
+            android:enabled="false"
+            android:exported="false" />
     </application>
 </manifest>

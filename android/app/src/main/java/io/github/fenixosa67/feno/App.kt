@@ -3,6 +3,12 @@ package io.github.fenixosa67.feno
 
 import android.annotation.SuppressLint
 import android.app.Application
+import android.content.BroadcastReceiver
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -23,9 +29,34 @@ class App : Application() {
         Flags.load(this)
         Store.load(this)
         RefreshJob.plan(this)
+        followNight(resources.configuration)
         // Later, because Android may be starting the service in this very moment.
         Core.main.postDelayed({ Tunnel.revive(this) }, 1500)
     }
+
+    override fun onConfigurationChanged(now: Configuration) {
+        super.onConfigurationChanged(now)
+        followNight(now)
+    }
+
+    /**
+     * The icon of the app is dark when the phone is. A launcher keeps the one that it has seen, though, until it hears that something about the app
+     * has changed. So there is a part that does nothing but be on at night and off by day.
+     */
+    private fun followNight(now: Configuration) {
+        if (Build.VERSION.SDK_INT < 26) return // the icon is an old one there, with one picture for all
+        val isNight = now.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
+        val wanted = if (isNight) PackageManager.COMPONENT_ENABLED_STATE_ENABLED else PackageManager.COMPONENT_ENABLED_STATE_DISABLED
+        val part = ComponentName(this, Night::class.java)
+        runCatching {
+            if (packageManager.getComponentEnabledSetting(part) != wanted) packageManager.setComponentEnabledSetting(part, wanted, PackageManager.DONT_KILL_APP)
+        }
+    }
+}
+
+/** See [App.followNight]. */
+class Night : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {}
 }
 
 /** What the parts of the app share: the engine and the threads. */
