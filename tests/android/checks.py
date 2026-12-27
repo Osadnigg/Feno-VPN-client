@@ -1141,8 +1141,13 @@ class Checks:
                 time.sleep(5)
                 p.open()
                 self.to_the_top()
-                time.sleep(6) # until the bar beside the list is gone
+                time.sleep(6)
                 p.shot(f"picture-{'on' if connected else 'off'}-{theme}")
+                # The bar beside the list goes away when nobody scrolls. It stayed for as long as something had the list laid out every second.
+                width, height = p.size()
+                edge, beside = (p.colour((width - 12, 0, width, height), .7, .4), p.colour((width - 42, 0, width - 30, height), .7, .4))
+                if edge != beside:
+                    raise Failed(f"there is a bar beside the list, {theme}: {edge}, not {beside}")
 
     def update(self):
         """An older Feno offers the new version by itself, installs it, and everything stays as it was."""

@@ -158,7 +158,7 @@ class HomePage(activity: MainActivity) : Page(activity) {
         val card = kit.column(
             state.at(WRAP, WRAP, top = 4),
             serverLine.at(WRAP, WRAP, top = 6),
-            about.at(WRAP, WRAP, top = 2),
+            about.at(top = 2), // as wide as the page: it changes every second, and a line that fits its words would have the whole list laid out anew
             halo.at(height = kit.dp(188)),
             trafficRow.at(bottom = 6),
         ).apply { gravity = Gravity.CENTER_HORIZONTAL }
