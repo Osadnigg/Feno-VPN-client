@@ -22,7 +22,7 @@ func TestURLTest(t *testing.T) {
 			}
 		case "/unsteady":
 			if n < 4 {
-				time.Sleep(80 * time.Millisecond)
+				time.Sleep(40 * time.Millisecond) // far from the 100 ms that a further request may take, for the sake of busy machines
 			}
 		case "/once":
 			if n > 1 {
@@ -50,7 +50,7 @@ func TestURLTest(t *testing.T) {
 	}{
 		{path: "/", requests: 4},
 		{path: "/slow-start", requests: 4, notLonger: 90 * time.Millisecond},
-		{path: "/unsteady", requests: 4, notLonger: 70 * time.Millisecond},
+		{path: "/unsteady", requests: 4, notLonger: 35 * time.Millisecond},
 		{path: "/once", requests: 2, over: 250 * time.Millisecond},
 		{path: "/dead", error: "context deadline exceeded", requests: 1},
 		{path: "/moved", requests: 4},
