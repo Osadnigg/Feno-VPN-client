@@ -229,6 +229,7 @@ def auto_update(t):
     edit_group(folder, "Подписка-5", sub_last_update=now + 86400)                         # the clock was a day ahead then
     change_settings(folder, sub_respect_server_interval="true")
     t.fx.hits.clear()
+    t.fx.asked.clear()
     app = t.start(folder)
     app.until(lambda: t.fx.times("/sub/s1"), 80, "the due subscription is updated")
     t.note(f"first automatic update {t.fx.hits['/sub/s1'][0] - app.started:.0f} s after the start")
@@ -236,8 +237,8 @@ def auto_update(t):
     t.expect(not t.fx.times("/sub/s2"), "an hourly subscription is not touched after 6 minutes")
     t.expect(not t.fx.times("/sub/s3"), "the provider's 12 hours are respected")
     t.expect(not t.fx.times("/sub/s4"), "a switched off subscription is not touched")
-    t.expect(t.fx.times("/sub/s5") == 1, "a subscription dated in the future is updated, not postponed for a day")
-    t.expect(t.fx.times("/sub/s1") == 1, "the due one is updated once")
+    t.expect(t.fx.updates("/sub/s5") == 1, "a subscription dated in the future is updated, not postponed for a day")
+    t.expect(t.fx.updates("/sub/s1") == 1, "the due one is updated once")
     stamp = groups(app)["Подписка-5"]["updated"]
     t.expect(abs(stamp - time.time()) < 60, "its date is repaired")
     app.kill()
@@ -475,7 +476,7 @@ def refresh_recovery(t):
     t.fx.drip.add("/sub/slow")
     t.fx.subscriptions["slow"] = ([link(port, "Partial must not replace original")], {})
     app = t.start(folder)
-    app.until(lambda: t.fx.times("/sub/slow") >= 2, what="automatic refresh started")
+    app.until(lambda: t.fx.updates("/sub/slow") >= 2, what="automatic refresh started")
     app.wait(5, cls="Fenosa::ActionTile", has="Обновляем подписку")
     app.wait(25, cls="Fenosa::ActionTile", has="Обновить подписку")
     t.expect(names(app) == ["Original"], "the interrupted document was discarded")
@@ -484,7 +485,7 @@ def refresh_recovery(t):
     app.click(cls="Fenosa::ActionTile", has="Обновить подписку")
     app.until(lambda: names(app) == ["Updated"], what="manual retry without restart")
     app.wait(cls="Fenosa::ActionTile", has="Обновить подписку")
-    t.expect(t.fx.times("/sub/slow") == 3, "the same window accepted a fresh request")
+    t.expect(t.fx.updates("/sub/slow") == 3, "the same window accepted a fresh request")
 
 
 @check
@@ -753,7 +754,7 @@ def choosers(t):
         return found
 
     found = ways()
-    t.expect(found[auto] == [([silent, slow, quick], False)], f"all servers of the choice, without the rules that nobody has switched on: {found[auto]}")
+    t.expect(found[auto] == [([silent, slow, quick], True)], f"all servers of the choice, with the rules of the provider: {found[auto]}")
     t.expect(all(ports == [silent] for name in ("Дважды", "Другой") for ports, _ in found[name]), f"the other links stay: {found}")
 
     app.click(cls="Fenosa::ActionTile", has="Проверить задержку")
@@ -767,14 +768,14 @@ def choosers(t):
     through(int(app.setting("inbound_socks_port")), "some.example")
     t.expect(any(host == "some.example" for host, _ in t.fx.proxied[quick]), "the connection takes the best server")
 
-    # The rules of the provider come along once they are wanted.
+    # The rules of the provider do not come along when the user has switched them off, but the choice does.
     stop(app)
-    edit_group(folder, "Локальная", import_sub_route=1)
+    edit_group(folder, "Локальная", import_sub_route=0)
     app = t.start(folder)
     before = t.fx.times("/sub/one")
     app.click(cls="Fenosa::ActionTile", has="Обновить")
     app.until(lambda: t.fx.times("/sub/one") >= before + 2, what="the subscription is asked for under both names")
-    app.until(lambda: ways()[auto] == [([silent, slow, quick], True)], 20, "the rules of the provider are inside")
+    app.until(lambda: ways()[auto] == [([silent, slow, quick], False)], 20, "all servers of the choice, without the rules")
     t.expect(names(app).count(auto) == 1, f"no server comes twice: {names(app)}")
 
 

@@ -16,6 +16,7 @@ class Fixtures:
         self.for_app = {}  # (name of a subscription, app) -> another list for this app
         self.only_for = {}  # name of a subscription -> the only app that gets it; the others get an error 502 without a word
         self.hits = {}  # path -> times of the requests
+        self.asked = {}  # path -> the apps that they were made as
         self.user_agents = []
         self.headers = {}  # path -> names of the headers of each request
         self.release, self.package = None, b""  # what stands for the latest release of GitHub: its version, and the file for every system
@@ -41,6 +42,7 @@ class Fixtures:
                 fixtures.headers.setdefault(path, []).append(list(self.headers))
                 code, body, headers = 200, b"", {}
                 app = (self.headers.get("User-Agent") or "").split("/")[0]
+                fixtures.asked.setdefault(path, []).append(app)
                 if path.startswith("/sub/") and fixtures.only_for.get(path[5:], app) != app:
                     code = 502
                 elif path.startswith("/sub/") and path[5:] in fixtures.subscriptions:
@@ -89,6 +91,10 @@ class Fixtures:
 
     def times(self, path):
         return len(self.hits.get(path, []))
+
+    def updates(self, path):
+        """How often Feno has asked for a subscription. In the names of other apps it asks once more for the same update."""
+        return self.asked.get(path, []).count("FenOsa")
 
     def server(self, delay=0.0, dead=False):
         """A SOCKS5 server; `delay` seconds are added to every request, a dead one never answers."""
