@@ -235,7 +235,8 @@ def real_servers(host, folder, sing_box, xray, exit_port):
                 "dest": site + ":443", "serverNames": [site], "privateKey": private, "shortIds": ["ab12"], "minClientVer": "26.0.0"}}})
         json.dump(config, open(f"{folder}/xray.json", "w"))
         serve(xray, "xray")
-        links[1] = f"vless://{UUID}@{host}:9008?type=tcp&security=reality&pbk={public}&fp=chrome&sni={site}&sid=ab12&flow=xtls-rprx-vision#🇩🇪 Германия Reality"
+        at = next(i for i, link in enumerate(links) if link.endswith("Германия Reality"))
+        links[at] = f"vless://{UUID}@{host}:9008?type=tcp&security=reality&pbk={public}&fp=chrome&sni={site}&sid=ab12&flow=xtls-rprx-vision#🇩🇪 Германия Reality"
         links.append(f"vless://{UUID}@{host}:9007?type=xhttp&security=reality&pbk={public}&fp=chrome&sni={site}&sid=ab12&path=%2Fx&mode=auto#🇺🇸 США XHTTP")
     return links
 
