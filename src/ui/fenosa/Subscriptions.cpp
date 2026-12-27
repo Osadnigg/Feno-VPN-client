@@ -321,6 +321,7 @@ namespace {
                 return tr("Защита от обрыва ограничивает доступ к сети. Проверьте подключение.");
             if (result.failure == Outcome::Failure::Fetch && Configs::dataManager->settingsRepo->net_use_proxy)
                 return tr("Для загрузки через прокси нужно действующее подключение. Проверьте настройки сети.");
+            if (result.placeholder) return tr("Провайдер прислал заглушку вместо серверов: %1").arg(*result.placeholder);
             switch (result.failure) {
             case Outcome::Failure::Empty: return tr("Нет доступных серверов. Проверьте формат подписки и фильтры.");
             case Outcome::Failure::Fetch: return tr("Не удалось загрузить подписку. Проверьте сеть и ссылку.");

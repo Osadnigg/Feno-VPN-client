@@ -7,6 +7,7 @@
 #include "include/database/entities/Group.h"
 #include "include/net/Http.h"
 #include "include/subscription/DocumentText.h"
+#include "include/subscription/Placeholder.h"
 #include "include/subscription/ServerNotes.h"
 
 #include <QDateTime>
@@ -95,24 +96,11 @@ namespace Subscription {
         // Some providers serve only the apps they know by name. The others get an error that looks like a breakdown, without a word about why.
         constexpr QLatin1String knownNames[]{QLatin1String("INCY/2.1.0"), QLatin1String("Happ/2.0")};
 
-        bool onlyPlaceholders(const QByteArray &body) {
-            auto text = body.trimmed();
-            if (!text.contains("://")) text = QByteArray::fromBase64(text);
-            bool found = false;
-            for (auto line : text.split('\n')) {
-                line = line.trimmed();
-                if (line.isEmpty() || line.startsWith('#') || line.startsWith("//")) continue;
-                if (!line.contains("://")) return false;
-                found = true;
-                if (!line.contains("@0.0.0.0:1") && !line.contains("@127.0.0.1:1")) return false;
-            }
-            return found;
-        }
-
         bool refusedSilently(const Download &download) {
+            if (download.device.refused()) return false;
+            if (download.ok()) return download.placeholder.has_value();
             const int status = download.device.status;
-            return onlyPlaceholders(download.body) || (!download.ok() && !download.device.refused() &&
-                                                       (status == 403 || status == 404 || status == 406 || status == 451 || status >= 500));
+            return status == 403 || status == 404 || status == 406 || status == 451 || status >= 500;
         }
     }
 
@@ -164,6 +152,7 @@ namespace Subscription {
             }
 
             result.body = response.data;
+            result.placeholder = PlaceholderIn(result.body);
             result.info = ServerNotes::read([&response](QByteArrayView name) { return response.header(name); }, result.body);
             result.routing = response.header("routing").trimmed();
             result.fileName = ServerNotes::fileName(response.header("Content-Disposition"));
@@ -184,13 +173,14 @@ namespace Subscription {
         auto download = fetchOnce(url, title, identity);
         // A name that the user has chosen stays.
         if (!refusedSilently(download) || identity.userAgent != Configs::Settings().GetUserAgent(true)) return download;
+        const auto why = download.ok() ? QObject::tr("прислал заглушку вместо серверов") : QObject::tr("ошибка %1").arg(download.device.status);
         for (const auto &name : knownNames) {
-            LogForUser(QObject::tr("Провайдер не отдал %1 приложению Feno (ошибка %2). Пробуем с именем %3.").arg(title).arg(download.device.status).arg(name));
+            LogForUser(QObject::tr("Провайдер не отдал %1 приложению Feno (%2). Пробуем с именем %3.").arg(title, why, name));
             auto other = identity;
             other.userAgent = name;
             auto answer = fetchOnce(url, title, other);
             // A refusal with a reason, such as the limit of devices, tells the user more than the silent one.
-            if ((answer.ok() && !onlyPlaceholders(answer.body)) || answer.device.refused()) return answer;
+            if ((answer.ok() && !answer.placeholder) || answer.device.refused()) return answer;
         }
         return download;
     }

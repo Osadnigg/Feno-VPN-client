@@ -165,7 +165,7 @@ object Updates {
         } else {
             @Suppress("DEPRECATION") Notification.Builder(Core.app)
         }
-        builder.setSmallIcon(R.drawable.ic_feno).setColor(0xff5146df.toInt()).setContentTitle(title).setContentText(text)
+        builder.setSmallIcon(R.drawable.ic_feno).setColor(0xff114fda.toInt()).setContentTitle(title).setContentText(text)
             .setStyle(Notification.BigTextStyle().bigText(text)).setContentIntent(Tunnel.window(Core.app)).setAutoCancel(true)
         runCatching { notes.notify(NOTE, builder.build()) }
     }

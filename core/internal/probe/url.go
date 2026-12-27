@@ -9,9 +9,16 @@ import (
 	"time"
 )
 
-// drainLimit is how much of an answer is read. The connection can serve a second request only after the whole answer
-// has been read.
-const drainLimit = 64 << 10
+const (
+	// drainLimit is how much of an answer is read. The connection can serve a second request only after the whole answer has been read.
+	drainLimit = 64 << 10
+
+	// shortWait is what reading the answer and the second request may take in any case. Nobody notices it.
+	shortWait = 100 * time.Millisecond
+
+	// warmLimit is what the second request may take at most: nobody is helped by a more exact number for a server that slow.
+	warmLimit = 2 * time.Second
+)
 
 // URLReporter holds the results of BatchURLTest that the window has not fetched.
 var URLReporter inbox[URLTestResult]
@@ -25,13 +32,21 @@ type URLTestResult struct {
 	Finished time.Time
 }
 
-// BatchURLTest measures how long each exit takes to answer a request for url. With twice it asks two times and takes
-// the better one.
-func BatchURLTest(ctx context.Context, box Box, tags []string, url string, concurrency int, twice bool, timeout time.Duration) []*URLTestResult {
-	test := urlTest{url, twice, timeout}
+// Observers know the exits behind a balancer whose observatory sleeps. Such a balancer chooses blindly, and a silent exit may only mean that it
+// has chosen a dead server.
+type Observers interface {
+	Blind(tag string) bool
+	// Wake returns after the observatory has looked around, and tells whether it is worth asking the exit again.
+	Wake(ctx context.Context, tag string) bool
+}
+
+// BatchURLTest measures how long each exit takes to answer a request for url. It asks two times and takes the better one: the first request
+// also pays for the handshakes with the server. observers is nil when nobody sleeps.
+func BatchURLTest(ctx context.Context, box Box, tags []string, url string, concurrency int, timeout time.Duration, observers Observers) []*URLTestResult {
 	if timeout <= 0 {
-		test.timeout = defaultRequestTimeout
+		timeout = defaultRequestTimeout
 	}
+	test := urlTest{url, timeout, observers}
 	results := batch[URLTestResult]{
 		run: test.run,
 		fail: func(tag string, err error) *URLTestResult {
@@ -45,19 +60,33 @@ func BatchURLTest(ctx context.Context, box Box, tags []string, url string, concu
 }
 
 type urlTest struct {
-	url     string
-	twice   bool
-	timeout time.Duration
+	url       string
+	timeout   time.Duration
+	observers Observers
 }
 
 func (t urlTest) run(ctx context.Context, exit *exit) *URLTestResult {
 	result := &URLTestResult{Tag: exit.tag, Started: time.Now()}
-	result.Duration, result.Error = t.measure(ctx, exit)
+	result.Duration, result.Error = t.ask(ctx, exit)
 	result.Finished = time.Now()
 	return result
 }
 
-func (t urlTest) measure(ctx context.Context, exit *exit) (time.Duration, error) {
+// ask divides the time of an exit behind a sleeping observatory: a good blind choice answers within the first third. After that the observatory
+// is woken, and the rest is for the server that it has found. So a silent balancer takes hardly longer than any other silent server.
+func (t urlTest) ask(ctx context.Context, exit *exit) (time.Duration, error) {
+	if t.observers == nil || !t.observers.Blind(exit.tag) {
+		return t.measure(ctx, exit, t.timeout)
+	}
+	blindly := t.timeout / 3
+	took, err := t.measure(ctx, exit, blindly)
+	if err == nil || ctx.Err() != nil || !t.observers.Wake(ctx, exit.tag) {
+		return took, err
+	}
+	return t.measure(ctx, exit, t.timeout-blindly)
+}
+
+func (t urlTest) measure(ctx context.Context, exit *exit, timeout time.Duration) (time.Duration, error) {
 	if err := exit.awaitTunnels(ctx); err != nil {
 		return 0, err
 	}
@@ -66,19 +95,19 @@ func (t urlTest) measure(ctx context.Context, exit *exit) (time.Duration, error)
 	client := dialer.client()
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 
-	first, later := exit.timeouts(t.twice, t.timeout)
-	took, err := timeRequest(ctx, client, t.url, first, t.twice)
+	first, later := exit.timeouts(true, timeout)
+	took, err := timeRequest(ctx, client, t.url, first, true)
 	if err != nil {
 		return 0, err
 	}
-	if t.twice {
-		if again, err := timeRequest(ctx, client, t.url, later, false); err == nil {
-			took = min(took, again)
-		}
+	// Only a quicker answer counts, so it makes no sense to wait longer for the second one than for the first.
+	if again, err := timeRequest(ctx, client, t.url, min(later, max(took, shortWait), warmLimit), false); err == nil {
+		took = min(took, again)
 	}
 	return took, nil
 }
 
+// timeRequest returns the time until the answer begins. With reuse it reads the answer too, so that the next request finds the connection open.
 func timeRequest(ctx context.Context, client *http.Client, url string, timeout time.Duration, reuse bool) (time.Duration, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
@@ -94,6 +123,7 @@ func timeRequest(ctx context.Context, client *http.Client, url string, timeout t
 	defer response.Body.Close()
 	took := time.Since(begin)
 	if reuse {
+		defer time.AfterFunc(max(took, shortWait), cancel).Stop() // an answer without an end must not hold up the result
 		_, _ = io.CopyN(io.Discard, response.Body, drainLimit)
 	}
 	return took, nil

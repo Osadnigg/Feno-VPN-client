@@ -67,7 +67,8 @@ target_include_directories(tst_folder PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/stub)
 target_include_directories(tst_http PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/stub)
 target_include_directories(tst_shared PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/stub)
 fenosa_test(tst_subscriptions SOURCES src/subscription/AppLinks.cpp src/subscription/DocumentText.cpp
-        src/subscription/GroupDiff.cpp src/subscription/ImportReport.cpp src/subscription/JobQueue.cpp src/subscription/ServerNotes.cpp
+        src/subscription/GroupDiff.cpp src/subscription/ImportReport.cpp src/subscription/JobQueue.cpp src/subscription/Placeholder.cpp
+        src/subscription/ServerNotes.cpp
         src/subscription/reading/AmneziaExport.cpp src/subscription/reading/Formats.cpp src/subscription/reading/JsonText.cpp
         src/subscription/reading/YamlMerge.cpp src/database/entities/SubscriptionOptions.cpp src/base/Json.cpp src/base/Text.cpp ${BASE})
 target_include_directories(tst_subscriptions PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/stub)

@@ -7,6 +7,8 @@
 #include <QByteArray>
 #include <QString>
 
+#include <optional>
+
 namespace Configs {
     class Group;
 }
@@ -55,12 +57,14 @@ namespace Subscription {
         QString fileName;
         // Filled in after a failed download too.
         HwidAnswer device;
+        // The document has only placeholders for servers; the name of the first one, by which the provider says why.
+        std::optional<QString> placeholder;
 
         [[nodiscard]] bool ok() const { return error.isEmpty(); }
     };
 
     // title: what the log calls the subscription. Blocks until the answer is here. A provider that turns the program's own name away
-    // without a reason is asked again under names that providers know.
+    // without a reason, with an error or with placeholders, is asked again under names that providers know.
     Download Fetch(const QString &url, const QString &title, const RequestIdentity &identity);
 
     // Whether the document is a page for a browser.

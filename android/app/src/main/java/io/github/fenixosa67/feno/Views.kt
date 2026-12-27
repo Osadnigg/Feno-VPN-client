@@ -29,12 +29,14 @@ import android.view.WindowInsets
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.inputmethod.InputMethodManager
+import android.widget.BaseAdapter
 import android.widget.Button
 import android.widget.CompoundButton
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ListView
 import android.widget.ScrollView
 import android.widget.TextView
 
@@ -206,6 +208,18 @@ fun View.hideKeyboard() {
     (context.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(windowToken, 0)
 }
 
+/**
+ * Shows the news in the rows that are on the screen. After notifyDataSetChanged() Android lays all of them out anew and forgets
+ * a tap that has just begun on one of them, so that is only for a list that became longer or shorter.
+ */
+fun ListView.redraw(rows: BaseAdapter) {
+    if (count != rows.count + headerViewsCount) return rows.notifyDataSetChanged()
+    for (i in 0 until childCount) {
+        val place = firstVisiblePosition + i - headerViewsCount
+        if (place in 0 until rows.count) rows.getView(place, getChildAt(i), this)
+    }
+}
+
 /** Keeps the content away from the bars of the system, the keyboard and the cut-out. */
 @Suppress("DEPRECATION")
 fun View.stayInside(top: Boolean = true) = setOnApplyWindowInsetsListener { view, insets ->
@@ -222,7 +236,7 @@ fun View.stayInside(top: Boolean = true) = setOnApplyWindowInsetsListener { view
 @Suppress("DEPRECATION")
 fun Window.dress(colors: Palette, top: Int, bottom: Int) {
     if (Build.VERSION.SDK_INT < 35) {
-        statusBarColor = if (Build.VERSION.SDK_INT >= 23 || colors.dark) top else Color.parseColor("#3b3796")
+        statusBarColor = if (Build.VERSION.SDK_INT >= 23 || colors.dark) top else colors.accent
         navigationBarColor = if (Build.VERSION.SDK_INT >= 26 || colors.dark) bottom else Color.BLACK
     }
     if (Build.VERSION.SDK_INT >= 30) {

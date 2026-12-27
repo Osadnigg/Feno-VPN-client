@@ -100,6 +100,7 @@ class ListsPage(activity: MainActivity, private val isDirect: Boolean) : Page(ac
     }
     private val empty = kit.column()
     private val adapter = Entries()
+    private val list = ListView(activity)
     private val entries get() = if (isSites) lists.sites else lists.apps
 
     override val view: View = kit.column()
@@ -115,7 +116,7 @@ class ListsPage(activity: MainActivity, private val isDirect: Boolean) : Page(ac
             kit.row(kit.text("Список", 18, bold = true), count.at(0, WRAP, 1f, start = 8), disableAll.at(WRAP, WRAP, start = 4), deleteAll).at(top = 18, start = 4, bottom = 6), empty,
         )
         header.setPadding(kit.dp(16), 0, kit.dp(16), 0)
-        val list = ListView(activity).apply {
+        list.apply {
             addHeaderView(header, null, false)
             divider = null
             selector = android.graphics.drawable.ColorDrawable(Color.TRANSPARENT)
@@ -164,7 +165,7 @@ class ListsPage(activity: MainActivity, private val isDirect: Boolean) : Page(ac
             val what = if (isDirect) "Добавьте исключение, чтобы подключаться без VPN." else "Добавьте сюда приложения или сайты для подключения через VPN."
             empty.addView(kit.text(what, 14, c.muted).apply { gravity = Gravity.CENTER }.at(top = 4))
         }
-        adapter.notifyDataSetChanged()
+        list.redraw(adapter)
     }
 
     private fun showKind(sites: Boolean) {

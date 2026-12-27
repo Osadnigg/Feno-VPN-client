@@ -29,15 +29,13 @@ func FullConfigBridge(xrayConfig string) (netip.AddrPort, bool) {
 	return netip.AddrPort{}, false
 }
 
-// FullConfigsBehind lists for every tag the bridges in front of complete configs that it leads to.
-func FullConfigsBehind(box Box, tags []string) map[string][]netip.AddrPort {
+// FullConfigsBehind lists the bridges in front of complete configs that the tag leads to.
+func FullConfigsBehind(box Box, tag string) []netip.AddrPort {
 	routes := service.FromContext[XrayProbeRoutes](box.Context())
-	bridges := make(map[string][]netip.AddrPort)
-	for _, tag := range tags {
-		for hop := range chain(box, tag) {
-			if address := routes[hop].fullConfig; address.IsValid() {
-				bridges[tag] = append(bridges[tag], address)
-			}
+	var bridges []netip.AddrPort
+	for hop := range chain(box, tag) {
+		if address := routes[hop].fullConfig; address.IsValid() {
+			bridges = append(bridges, address)
 		}
 	}
 	return bridges

@@ -72,19 +72,22 @@ namespace Subscription {
         const auto identity = ResolveIdentity(nullptr);
         const auto download = Fetch(url, QUrl(url).host(), identity);
         const bool refused = download.device.refused();
-        if (download.ok() && !refused) {
+        if (download.ok() && !refused && !download.placeholder) {
             const auto page = IsWebPage(download.body) ? QCoreApplication::translate("Validation", "The server returned a web page instead of a subscription.") : QString();
             return ImportDocuments(gid, {{.body = download.body}}, quiet, page);
         }
 
-        auto outcome = UpdateOutcome::failed(gid, UpdateOutcome::Failure::Fetch,
+        const bool stub = !refused && download.placeholder;
+        auto outcome = UpdateOutcome::failed(gid, stub ? UpdateOutcome::Failure::Empty : UpdateOutcome::Failure::Fetch,
                                              refused ? QStringLiteral("The server refused to serve this device (HWID); nothing was imported.")
+                                             : stub  ? QStringLiteral("The provider sent a placeholder instead of servers: %1").arg(*download.placeholder)
                                                      : QStringLiteral("Could not download the subscription: %1").arg(download.error));
         const auto reason = refused ? refusalOf(download.device, identity.sendHwid)
+                            : stub  ? QObject::tr("Провайдер прислал заглушку вместо серверов: %1").arg(*download.placeholder)
                                     : QCoreApplication::translate("Validation", "Could not download the subscription: %1").arg(download.error);
         outcome.report.addFatal(reason);
         if (quiet) { // whoever asked gets the outcome; the log has a failed download already, but not a refusal
-            if (refused) LogForUser(reason);
+            if (refused || stub) LogForUser(reason);
             return outcome;
         }
         LogReport(outcome.report);

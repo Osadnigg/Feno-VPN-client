@@ -104,7 +104,8 @@ func TestStopIsNoSurprise(t *testing.T) {
 		running.Stop()
 		time.Sleep(300 * time.Millisecond)
 	})
-	if strings.Contains(printed, "unexpectedly") || logged != "" {
+	// An administrator's core says that it gives its rights away.
+	if strings.Contains(printed, "unexpectedly") || logged != "" && !strings.Contains(logged, "dropping privileges") {
 		t.Errorf("printed %q, logged %q", printed, logged)
 	}
 	if !gone(t, scratch) {

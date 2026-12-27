@@ -3,6 +3,7 @@
 package probe
 
 import (
+	"context"
 	"net/http"
 	"strings"
 	"sync/atomic"
@@ -23,7 +24,7 @@ func TestURLTest(t *testing.T) {
 			if n > 1 {
 				time.Sleep(time.Second)
 			}
-		case "/headers":
+		case "/endless":
 			w.(http.Flusher).Flush()
 			select {
 			case <-r.Context().Done():
@@ -38,21 +39,21 @@ func TestURLTest(t *testing.T) {
 	box := newTestBox(&outbound{tag: "exit", dial: world.dial})
 	tests := []struct {
 		path      string
-		twice     bool
 		error     string
 		requests  int32
-		notLonger time.Duration
+		notLonger time.Duration // the result
+		over      time.Duration // the whole test
 	}{
-		{path: "/", requests: 1},
-		{path: "/slow-start", twice: true, requests: 2, notLonger: 90 * time.Millisecond},
-		{path: "/once", twice: true, requests: 2},
-		{path: "/dead", twice: true, error: "context deadline exceeded", requests: 1},
-		{path: "/moved", requests: 1},
-		{path: "/headers", requests: 1},
+		{path: "/", requests: 2},
+		{path: "/slow-start", requests: 2, notLonger: 90 * time.Millisecond},
+		{path: "/once", requests: 2, over: 250 * time.Millisecond},
+		{path: "/dead", error: "context deadline exceeded", requests: 1},
+		{path: "/moved", requests: 2},
+		{path: "/endless", requests: 2, over: 250 * time.Millisecond},
 	}
 	for _, test := range tests {
 		requests.Store(0)
-		results := BatchURLTest(t.Context(), box, []string{"exit"}, "http://a.fenosa-test.com"+test.path, 1, test.twice, 300*time.Millisecond)
+		results := BatchURLTest(t.Context(), box, []string{"exit"}, "http://a.fenosa-test.com"+test.path, 1, 300*time.Millisecond, nil)
 		if len(results) != 1 {
 			t.Fatalf("%s: %d results", test.path, len(results))
 		}
@@ -63,14 +64,64 @@ func TestURLTest(t *testing.T) {
 		if requests.Load() != test.requests || result.Finished.Before(result.Started) {
 			t.Errorf("%s: %d requests", test.path, requests.Load())
 		}
-		if test.path == "/headers" && result.Finished.Sub(result.Started) > 200*time.Millisecond {
-			t.Errorf("connection check waited for the body: %v", result.Finished.Sub(result.Started))
+		if took := result.Finished.Sub(result.Started); test.over > 0 && took > test.over {
+			t.Errorf("%s: over after %v", test.path, took)
 		}
 		if test.notLonger > 0 && result.Duration > test.notLonger {
 			t.Errorf("%s: %v", test.path, result.Duration)
 		}
 	}
-	if left := BatchURLTest(t.Context(), box, []string{"exit"}, "http://a.fenosa-test.com/", 1, false, 0); left[0].Error != nil || len(URLReporter.Results()) != 0 {
+	if left := BatchURLTest(t.Context(), box, []string{"exit"}, "http://a.fenosa-test.com/", 1, 0, nil); left[0].Error != nil || len(URLReporter.Results()) != 0 {
 		t.Error(left[0].Error, "or results left behind")
+	}
+}
+
+// observers stands for a balancer that finds a working server only after its observatory has woken.
+type observers struct {
+	blind map[string]bool
+	wakes atomic.Int32
+	found bool
+	wake  func()
+}
+
+func (o *observers) Blind(tag string) bool { return o.blind[tag] }
+
+func (o *observers) Wake(context.Context, string) bool {
+	o.wakes.Add(1)
+	if o.wake != nil {
+		o.wake()
+	}
+	return o.found
+}
+
+func TestURLTestWakesObservers(t *testing.T) {
+	var works atomic.Bool
+	world := newWorld(t, http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		if !works.Load() {
+			select {
+			case <-r.Context().Done():
+			case <-time.After(2 * time.Second):
+			}
+		}
+	}), noNames)
+	box := newTestBox(&outbound{tag: "exit", dial: world.dial})
+	const timeout = 600 * time.Millisecond
+	for _, test := range []struct {
+		name                        string
+		works, blind, found, wanted bool
+		wakes                       int32
+		over                        time.Duration
+	}{
+		{name: "it answers at once", works: true, blind: true, wanted: true, over: 300 * time.Millisecond},
+		{name: "the balancer finds another server", blind: true, found: true, wanted: true, wakes: 1, over: 500 * time.Millisecond},
+		{name: "nothing to find", blind: true, wakes: 1, over: 400 * time.Millisecond},
+		{name: "no balancer", over: 900 * time.Millisecond},
+	} {
+		works.Store(test.works)
+		asleep := &observers{blind: map[string]bool{"exit": test.blind}, found: test.found, wake: func() { works.Store(test.found) }}
+		result := BatchURLTest(t.Context(), box, []string{"exit"}, "http://a.fenosa-test.com/", 1, timeout, asleep)[0]
+		if took := result.Finished.Sub(result.Started); (result.Error == nil) != test.wanted || asleep.wakes.Load() != test.wakes || took > test.over {
+			t.Errorf("%s: %v, woken %d times, over after %v", test.name, result.Error, asleep.wakes.Load(), took)
+		}
 	}
 }

@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -182,7 +183,7 @@ func observed(port int, question string, servers ...string) string {
 	"rules":[{"type":"field","network":"tcp,udp","balancerTag":"best"}]}}`, port, strings.Join(outbounds, ","), question)
 }
 
-func TestObserve(t *testing.T) {
+func TestWake(t *testing.T) {
 	var asked atomic.Int32
 	site := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { asked.Add(1) }))
 	defer site.Close()
@@ -212,17 +213,33 @@ func TestObserve(t *testing.T) {
 	if !answers(good) || !answers(bad) || asked.Load() != 0 {
 		t.Error("asked before it was needed: ", asked.Load())
 	}
-	if found := env.Observe(t.Context(), []string{"other", "plain"}); len(found) != 0 || asked.Load() != 0 {
-		t.Error(found, asked.Load())
+	for tag, blind := range map[string]bool{"good": true, "bad": true, "plain": false, "other": false} {
+		if env.Blind(tag) != blind {
+			t.Errorf("%s is blind: %v", tag, !blind)
+		}
 	}
-	if found := env.Observe(t.Context(), request.Tags); !slices.Equal(found, []string{"good", "bad"}) || asked.Load() == 0 {
-		t.Error(found, asked.Load())
+	if env.Wake(t.Context(), "plain") || env.Wake(t.Context(), "other") || asked.Load() != 0 {
+		t.Error("something else is awake: ", asked.Load())
+	}
+	// Several servers may lead through one config. It wakes once, and all of them wait for it.
+	begin := time.Now()
+	var wait sync.WaitGroup
+	for _, tag := range []string{"good", "good", "good", "bad"} {
+		wait.Go(func() {
+			if !env.Wake(t.Context(), tag) || time.Since(begin) < time.Second {
+				t.Errorf("%s has not looked around", tag)
+			}
+		})
+	}
+	wait.Wait()
+	if took := time.Since(begin); asked.Load() == 0 || took > 3*time.Second {
+		t.Errorf("asked %d times in %v", asked.Load(), took)
 	}
 	if !answers(good) || !answers(bad) || !answers(plain) {
 		t.Error("an instance is gone")
 	}
-	if found := env.Observe(t.Context(), request.Tags); len(found) != 0 {
-		t.Error("woken twice: ", found)
+	if begin := time.Now(); !env.Wake(t.Context(), "good") || time.Since(begin) > 500*time.Millisecond {
+		t.Error("woken twice")
 	}
 }
 

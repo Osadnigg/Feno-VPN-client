@@ -280,6 +280,8 @@ set(PROJECT_SOURCES
         include/subscription/Outcome.h
         src/subscription/Outcome.cpp
         include/subscription/ParseReport.h
+        include/subscription/Placeholder.h
+        src/subscription/Placeholder.cpp
         include/subscription/ProviderRouting.h
         src/subscription/ProviderRouting.cpp
         include/subscription/ServerIntake.h

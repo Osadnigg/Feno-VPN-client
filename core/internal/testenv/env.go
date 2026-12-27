@@ -7,8 +7,8 @@ package testenv
 import (
 	"context"
 	"net/netip"
-	"slices"
 	"sync"
+	"sync/atomic"
 
 	"FenOsaCore/internal/probe"
 	"FenOsaCore/internal/xray"
@@ -24,6 +24,9 @@ type Env[B probe.Box] struct {
 	closeBox func() // nil for a box that belongs to somebody else
 	xray     instances
 }
+
+// The tests of a batch ask its environment which exits have a balancer that chooses blindly.
+var _ probe.Observers = (*Env[probe.Box])(nil)
 
 // Close stops the instances before the box, because they look names up through it.
 func (e *Env[B]) Close() {
@@ -55,7 +58,7 @@ type Request struct {
 	XrayDNSStrategy    string
 	Tags               []string
 	UseDefaultOutbound bool // test the default outbound instead of Tags
-	QuietObservers     bool // leave the observatories in XrayFullConfigs asleep until Observe
+	QuietObservers     bool // leave the observatories in XrayFullConfigs asleep until Wake
 }
 
 // Prepare starts the Xray instances and then the box. The instances look names up through the box, so build has to
@@ -94,57 +97,43 @@ func Prepare[B probe.Box](request Request, egress func() (string, uint32),
 	return env, nil
 }
 
-// observersAtOnce is how many configs Observe wakes together. One may have dozens of servers and asks all of them.
-const observersAtOnce = 5
+// Blind tells whether an observatory behind the tag sleeps. Its balancer takes the fallback then, and that alone may be dead.
+func (e *Env[B]) Blind(tag string) bool { return len(e.sleepers(tag)) > 0 }
 
-// Observe wakes the observatories behind these tags and returns the tags that are worth another test now: those with a
-// balancer that knows by now which of its servers work. Asleep, a balancer takes its fallback, and that alone may be dead.
-func (e *Env[B]) Observe(ctx context.Context, tags []string) []string {
-	bridges := probe.FullConfigsBehind(e.Box, tags)
-	wanted := make(map[netip.AddrPort]bool)
-	for _, behind := range bridges {
-		for _, bridge := range behind {
-			wanted[bridge] = true
+// Wake wakes the observatories behind the tag. Afterwards their balancers know which of their servers work.
+func (e *Env[B]) Wake(ctx context.Context, tag string) bool {
+	var found atomic.Bool
+	var wait sync.WaitGroup
+	for _, n := range e.sleepers(tag) {
+		wait.Go(func() {
+			if e.xray.complete.Wake(ctx, n) {
+				found.Store(true)
+			}
+		})
+	}
+	wait.Wait()
+	return found.Load()
+}
+
+// sleepers are the places of the complete configs behind the tag that have started with a sleeping observatory.
+func (e *Env[B]) sleepers(tag string) []int {
+	if len(e.xray.asleep) == 0 {
+		return nil
+	}
+	var places []int
+	for _, bridge := range probe.FullConfigsBehind(e.Box, tag) {
+		if n, ok := e.xray.asleep[bridge]; ok {
+			places = append(places, n)
 		}
 	}
-	found := e.xray.observe(ctx, wanted)
-	return slices.DeleteFunc(slices.Clone(tags), func(tag string) bool {
-		return !slices.ContainsFunc(bridges[tag], func(bridge netip.AddrPort) bool { return found[bridge] })
-	})
+	return places
 }
 
 // instances are the Xray instances of one environment.
 type instances struct {
 	generated *core.Instance
 	complete  *xray.Probes
-}
-
-// observe tells behind which of the bridges an observatory has looked around.
-func (i *instances) observe(ctx context.Context, bridges map[netip.AddrPort]bool) map[netip.AddrPort]bool {
-	found := make(map[netip.AddrPort]bool)
-	if i.complete == nil || len(bridges) == 0 {
-		return found
-	}
-	var mu sync.Mutex
-	var wait sync.WaitGroup
-	slots := make(chan struct{}, observersAtOnce)
-	for n, config := range i.complete.Asleep() {
-		bridge, ok := probe.FullConfigBridge(config)
-		if !ok || !bridges[bridge] {
-			continue
-		}
-		slots <- struct{}{}
-		wait.Go(func() {
-			defer func() { <-slots }()
-			if i.complete.Wake(ctx, n) {
-				mu.Lock()
-				defer mu.Unlock()
-				found[bridge] = true
-			}
-		})
-	}
-	wait.Wait()
-	return found
+	asleep    map[netip.AddrPort]int // the bridges in front of the complete configs with a sleeping observatory
 }
 
 // start returns the bridges in front of the complete configs that did not start, with the reasons. The caller closes
@@ -167,6 +156,12 @@ func (i *instances) start(request Request, prepare xray.Prepare) (failed map[net
 			return nil, reason
 		}
 		failed[bridge] = reason
+	}
+	i.asleep = make(map[netip.AddrPort]int)
+	for n, config := range i.complete.Asleep() {
+		if bridge, found := probe.FullConfigBridge(config); found {
+			i.asleep[bridge] = n
+		}
 	}
 	return failed, nil
 }

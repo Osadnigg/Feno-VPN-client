@@ -7,6 +7,8 @@
 #include <QList>
 #include <QString>
 
+#include <optional>
+
 namespace Subscription {
     // How the update of a group or a quiet import ended. Unless it is ok(), the group was left as it was,
     // except that some servers may be left over after a Database failure.
@@ -26,6 +28,9 @@ namespace Subscription {
         // About the device ID, for the window to act on.
         HwidAnswer deviceAnswer;
         bool sentDeviceId = false;
+
+        // What the provider said by placeholders instead of servers, see Download.
+        std::optional<QString> placeholder;
 
         // For the API, in English and without addresses.
         QString error;

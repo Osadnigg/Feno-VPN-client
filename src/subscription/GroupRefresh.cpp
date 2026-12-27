@@ -100,6 +100,12 @@ namespace Subscription {
             outcome.error = QStringLiteral("The subscription URL changed during the update.");
             return false;
         }
+        if (download.placeholder) {
+            outcome.placeholder = download.placeholder;
+            ImportReport report;
+            report.addFatal(QObject::tr("Провайдер прислал заглушку вместо серверов: %1").arg(*download.placeholder));
+            return nothingToTake(std::move(report), QStringLiteral("The provider sent a placeholder instead of servers: %1").arg(*download.placeholder));
+        }
 
         // Now, as the document is not kept.
         wantsRouting = group->import_sub_route;

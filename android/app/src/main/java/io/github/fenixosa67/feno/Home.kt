@@ -244,17 +244,18 @@ class HomePage(activity: MainActivity) : Page(activity) {
     private fun tick() {
         about.text = when (Link.phase) {
             Phase.On -> "${Link.ms} мс  ·  ${time()}"
-            Phase.Checking -> "Соединение запущено, ждём ответа через сервер…"
-            Phase.Silent -> "Соединение запущено, но ответа через него нет. Попробуйте другой сервер."
+            Phase.Checking -> "Ждём ответа через сервер…"
+            Phase.Silent -> "Попробуйте другой сервер."
             Phase.Failed -> Link.problem
             Phase.Off -> Store.selectedServer()?.let { server -> Store.ms[server.key]?.takeIf { it > 0 }?.let { "$it мс" } }.orEmpty()
             else -> ""
         }
-        about.visibility = if (about.text.isEmpty()) View.GONE else View.VISIBLE
-        if (!Link.isUp) {
-            trafficRow.visibility = View.GONE
-            trafficLine.reset()
-        }
+        // During a connection both lines keep their place, also while they are empty. The list below would move otherwise,
+        // and a tap on a server would hit the one beside it.
+        val absent = if (Link.isOff) View.GONE else View.INVISIBLE
+        about.visibility = if (about.text.isEmpty()) absent else View.VISIBLE
+        if (!Link.isUp) trafficLine.reset()
+        if (!Link.isUp || trafficRow.visibility == View.GONE) trafficRow.visibility = absent
     }
 
     private fun time(): String {
@@ -474,7 +475,7 @@ class HomePage(activity: MainActivity) : Page(activity) {
             }
             else -> say("Список пуст", "Обновите подписку или добавьте другую.")
         }
-        adapter.notifyDataSetChanged()
+        list.redraw(adapter)
     }
 
     private fun say(title: String, words: String) {
@@ -538,6 +539,7 @@ class HomePage(activity: MainActivity) : Page(activity) {
         private val bars = Bars()
         private val heart = kit.iconButton(Glyph.Heart, "В избранное") {}
         private val body = kit.row()
+        private var key = ""
 
         init {
             setPadding(kit.dp(12), kit.dp(2), kit.dp(12), kit.dp(2))
@@ -557,6 +559,11 @@ class HomePage(activity: MainActivity) : Page(activity) {
         }
 
         fun show(server: Server) {
+            if (key != server.key) { // a tap meant for the server that was here is not for this one
+                cancelPendingInputEvents()
+                isPressed = false
+                key = server.key
+            }
             val isSelected = Store.selected == server.key && Store.selectedFrom == Store.shown()?.id
             val isLinked = !Link.isOff && Link.server?.key == server.key
             val flag: Bitmap? = Flags.picture(server.flag, kit.dp(32), kit.dp(23))

@@ -189,7 +189,13 @@ class App:
         self.process = subprocess.Popen([exe, "-appdata", self.data, *args], env=environment, stdout=self.output,
                                         stderr=self.output, stdin=subprocess.DEVNULL)
         self._listener.settimeout(60)
-        self._socket, _ = self._listener.accept()
+        try:
+            self._socket, _ = self._listener.accept()
+        except TimeoutError:
+            code = self.process.poll()
+            self.kill()
+            with open(self.output.name, encoding="utf-8", errors="replace") as said:
+                raise AssertionError(f"the driver did not answer; exit code {code}; the program said: {said.read()[-800:]!r}") from None
         self._reader = self._socket.makefile("r", encoding="utf-8")
         self._id = 0
 

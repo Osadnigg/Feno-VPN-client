@@ -8,10 +8,8 @@ import (
 	"time"
 
 	"FenOsaCore/gen"
-	"FenOsaCore/internal/boxmain"
 	"FenOsaCore/internal/netmon"
 	"FenOsaCore/internal/probe"
-	"FenOsaCore/internal/testenv"
 )
 
 // defaultTag is what a result is called when there was no box to name the outbounds.
@@ -39,15 +37,7 @@ func (c *core) Test(_ context.Context, in *gen.TestReq) (*gen.TestResp, error) {
 	ctx := testContext(live)
 	outage, stopWatching := probe.WatchOutage(netmon.Monitor())
 	defer stopWatching()
-	// One answer proves the live connection works. Only compare warm requests for the server list.
-	warmUp := !live
-	test := func(tags []string) []*probe.URLTestResult {
-		return probe.BatchURLTest(ctx, env.Box, tags, in.GetUrl(), int(in.GetMaxConcurrency()), warmUp, milliseconds(in.GetTestTimeoutMs()))
-	}
-	results := test(env.Tags)
-	if !live {
-		testSilentAgain(ctx, env, results, outage, test)
-	}
+	results := probe.BatchURLTest(ctx, env.Box, env.Tags, in.GetUrl(), int(in.GetMaxConcurrency()), milliseconds(in.GetTestTimeoutMs()), env)
 
 	answer := &gen.TestResp{}
 	failed := make(map[string]bool)
@@ -61,28 +51,6 @@ func (c *core) Test(_ context.Context, in *gen.TestReq) (*gen.TestResp, error) {
 	}
 	answer.VpnStatus = tunnelsOfFailed(ctx, env.Box, in.GetVpnEndpointTags(), failed)
 	return answer, nil
-}
-
-// testSilentAgain gives the servers with a balancer a second chance, now with its observatory, and puts the new results in the place of the
-// old ones.
-func testSilentAgain(ctx context.Context, env *testenv.Env[*boxmain.Box], results []*probe.URLTestResult, outage *probe.Outage,
-	test func(tags []string) []*probe.URLTestResult) {
-	places := make(map[string]int)
-	var silent []string
-	for i, result := range results {
-		if result.Error != nil && !errors.Is(result.Error, probe.ErrTestAborted) && !blameNetwork(result, outage) {
-			places[env.Tags[i]] = i
-			silent = append(silent, env.Tags[i])
-		}
-	}
-	if len(silent) == 0 || ctx.Err() != nil {
-		return
-	}
-	for _, result := range test(env.Observe(ctx, silent)) {
-		if result.Error == nil {
-			results[places[result.Tag]] = result
-		}
-	}
 }
 
 // testContext ends with StopTest. Tests on the running box are marked, because that box can already resolve names.

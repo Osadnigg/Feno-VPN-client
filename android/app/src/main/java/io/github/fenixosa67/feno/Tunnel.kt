@@ -250,7 +250,7 @@ class Tunnel : VpnService() {
         }
         val stop = PendingIntent.getService(this, 1, Intent(this, Tunnel::class.java).setAction(STOP), PendingIntent.FLAG_UPDATE_CURRENT or IMMUTABLE)
         builder.setSmallIcon(R.drawable.ic_feno).setContentTitle(Link.server?.name ?: "Feno").setContentText(text).setContentIntent(window(this))
-            .setOngoing(true).setShowWhen(false).setColor(0xff5146df.toInt()).setVisibility(Notification.VISIBILITY_PUBLIC)
+            .setOngoing(true).setShowWhen(false).setColor(0xff114fda.toInt()).setVisibility(Notification.VISIBILITY_PUBLIC)
             .setCategory(Notification.CATEGORY_SERVICE)
         val action = if (Build.VERSION.SDK_INT >= 23) {
             Notification.Action.Builder(Icon.createWithResource(this, R.drawable.ic_feno), "Отключить", stop)

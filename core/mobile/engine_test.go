@@ -414,8 +414,13 @@ func TestLatencyAsksQuietly(t *testing.T) {
 	if ms := measure(choosing("proxy-good"), socksServer(vpn.port)); ms[0] < 1 || ms[1] < 1 || asked.Load() != 0 {
 		t.Errorf("%v, asked %d times", ms, asked.Load())
 	}
-	if ms := measure(choosing("proxy-dead"), socksServer(vpn.port), socksServer(1)); len(ms) != 3 || ms[0] < 1 || ms[1] < 1 || ms[2] != 0 {
+	begin := time.Now()
+	ms := measure(choosing("proxy-dead"), choosing("proxy-dead"), socksServer(vpn.port), socksServer(1))
+	if len(ms) != 4 || ms[0] < 1 || ms[1] < 1 || ms[2] < 1 || ms[3] != 0 {
 		t.Errorf("the best server is not the first: %v", ms)
+	}
+	if took := time.Since(begin); took > 5*time.Second {
+		t.Errorf("a silent balancer holds up the check: %v", took)
 	}
 }
 

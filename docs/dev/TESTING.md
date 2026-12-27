@@ -71,7 +71,7 @@ Android обновляет приложение, только если нова�
 python tests/android/checks.py --apk Feno-android-x86_64.apk --probes android/probe/build/outputs/apk --shots shots
 ```
 
-С `--sing-box` и `--xray` (файлы программ для этого компьютера) проверяются и настоящие протоколы: Reality, Trojan, Hysteria 2, TUIC, Shadowsocks, VMess, XHTTP.
+С `--sing-box` и `--xray` (файлы программ для этого компьютера) проверяются и настоящие протоколы: Reality, Trojan, Hysteria 2, TUIC, Shadowsocks, VMess, XHTTP. С `--published <файл>` новая сборка ставится поверх выпущенной: подходит ли ключ, остались ли подписка и списки.
 
 ## Модульные тесты
 
@@ -113,7 +113,7 @@ go test -tags "with_clash_api,with_quic,with_wireguard,with_utls,with_dhcp,with_
 
 ## Сценарии на настоящей программе
 
-`tests/ui/checks.py` запускает собранную программу без видимого окна, нажимает кнопки и смотрит на результат. Для этого в папку `generic` рядом с программой кладётся модуль `fenosadriver` из `build/tests`. В выпуск он не входит.
+`tests/ui/checks.py` запускает собранную программу без видимого окна, нажимает кнопки и смотрит на результат. Для этого в папку `generic` рядом с программой кладётся модуль `fenosadriver` из `build/tests`. В выпуск он не входит. На Windows рядом с программой нужны и библиотеки Qt, в том числе `Qt6Test.dll`: Feno не ищет их в `PATH`.
 
 ```bash
 mkdir -p build/generic && cp build/tests/*fenosadriver* build/generic/
@@ -143,7 +143,7 @@ FENOSA_PLATFORM=cocoa QT_PLUGIN_PATH=$PWD/plugins python3 tests/ui/checks.py ../
 | `config` | просмотр конфигурации |
 | `routes` | исключения двух серверов одной подписки: маршруты, DNS, трафик |
 | `old_names`, `device_id` | ссылки и маршруты с прежним именем, идентификатор устройства |
-| `known_names` | провайдер, который отдаёт серверы только приложениям из своего списка |
+| `known_names` | провайдер, который отдаёт серверы только приложениям из своего списка, а остальным ошибку или заглушки |
 | `pins` | сервер со своим сертификатом: отпечаток берётся из конфигурации, которую провайдер отдаёт Happ |
 | `address_lists` | правила провайдера со списками `geosite:` и `geoip:`: файлы из комплекта, загрузка недостающего без вопросов |
 | `second_copy` | ссылки и файлы, открытые вторым запуском |

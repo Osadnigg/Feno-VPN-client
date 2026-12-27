@@ -3,7 +3,7 @@
     <color name="window">#f5f7fd</color>
     <style name="Feno" parent="@android:style/Theme.Material.Light.NoActionBar">
         <item name="android:windowBackground">@color/window</item>
-        <item name="android:colorAccent">#5146df</item>
+        <item name="android:colorAccent">#114fda</item>
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
         <item name="android:windowDrawsSystemBarBackgrounds">true</item>

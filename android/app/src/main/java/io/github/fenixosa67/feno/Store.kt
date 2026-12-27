@@ -43,7 +43,6 @@ class Subscription(val id: Int) {
     var routing: JSONObject? = null
     var servers: List<Server> = emptyList()
     val favourites = LinkedHashSet<String>()
-    var isFolded = false // its servers are hidden on the screen
 
     fun server(key: String?) = servers.firstOrNull { it.key == key }
 }
@@ -176,7 +175,6 @@ object Store {
                 readBy = item.optString("readBy")
                 routing = item.optJSONObject("routing")
                 favourites += item.strings("favourites")
-                isFolded = item.optBoolean("folded")
             }
         }
         current = state.optInt("current")
@@ -216,7 +214,7 @@ object Store {
             JSONObject().put("id", it.id).put("name", it.name).put("named", it.isNamed).put("url", it.url).put("hwid", it.hwid).put("auto", it.auto)
                 .put("up", it.up).put("down", it.down).put("total", it.total).put("expires", it.expires).put("interval", it.interval)
                 .put("site", it.site).put("support", it.support).put("announce", it.announce).put("updated", it.updated).put("readBy", it.readBy)
-                .put("routing", it.routing).put("favourites", JSONArray(it.favourites)).put("folded", it.isFolded)
+                .put("routing", it.routing).put("favourites", JSONArray(it.favourites))
         }))
         put("current", current).put("selected", selected.orEmpty()).put("selectedFrom", selectedFrom)
         put("ms", JSONObject(ms as Map<*, *>))

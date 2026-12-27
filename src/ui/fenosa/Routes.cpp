@@ -735,12 +735,18 @@ namespace FenosaRouting {
         void addTyped() {
             QList<Entry> input;
             if (apps) {
-                const auto text = QDir::toNativeSeparators(process->text().trimmed());
+                auto text = QDir::toNativeSeparators(process->text().trimmed());
                 if (text.isEmpty() || text.contains("://") ||
                     ((text.contains('/') || text.contains('\\')) && !QDir::isAbsolutePath(text))) {
                     feedback(tr("Впишите имя программы, например chrome.exe, или полный путь к ней."), true);
                     return;
                 }
+#ifndef Q_OS_WIN
+                // The system reports the file itself, never a link to it such as /usr/bin/python3. A snap's link leads to the launcher of all snaps.
+                if (const QFileInfo file(text); file.isAbsolute() && file.isFile()) {
+                    if (const QFileInfo real(file.canonicalFilePath()); real.isFile() && real.fileName() != QLatin1String("snap")) text = real.filePath();
+                }
+#endif
                 input.append({QDir::isAbsolutePath(text) ? "process_path" : "process_name", text});
                 scan(Scan::Add, input);
             } else {

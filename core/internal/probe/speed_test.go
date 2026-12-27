@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -112,8 +113,43 @@ func TestVerifiedUploadRejected(t *testing.T) {
 		w.WriteHeader(http.StatusForbidden)
 	}))
 	defer server.Close()
-	var sent meter
-	if err := verifiedUpload(t.Context(), server.Client(), server.URL, time.Second, &sent); err == nil || sent.bytes.Load() != 0 {
+	var sent uploads
+	if err := verifiedUpload(t.Context(), server.Client(), server.URL, time.Second, &sent); err == nil || sent.bytes != 0 {
 		t.Fatal("rejected uploads must not count")
 	}
+}
+
+// All connections share a line of 400 kbit/s. There is a result, and it is not above what the line can do.
+func TestUploadOverASlowLine(t *testing.T) {
+	const line = 50_000 // bytes per second
+	var mu sync.Mutex
+	free := time.Now()
+	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		for {
+			n, err := io.CopyN(io.Discard, r.Body, 4096)
+			mu.Lock()
+			free = later(free, time.Now()).Add(time.Duration(n) * time.Second / line)
+			until := free
+			mu.Unlock()
+			time.Sleep(time.Until(until))
+			if err != nil {
+				return
+			}
+		}
+	}))
+	defer server.Close()
+	var sent uploads
+	if err := verifiedUpload(t.Context(), server.Client(), server.URL, 5*time.Second, &sent); err != nil {
+		t.Fatal(err)
+	}
+	if rate := perSecond(sent.sent()); rate < line/3 || rate > line*1.2 {
+		t.Errorf("%.0f bytes per second", rate)
+	}
+}
+
+func later(a, b time.Time) time.Time {
+	if a.After(b) {
+		return a
+	}
+	return b
 }

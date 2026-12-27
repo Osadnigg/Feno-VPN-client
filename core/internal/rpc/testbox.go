@@ -27,7 +27,7 @@ type boxRequest interface {
 
 // testBox is a box to test with; the caller has to close it. With live it is the running one, which closing leaves
 // alone, and otherwise one that is made for this test.
-// With quiet the observatories of the users' configs sleep until env.Observe.
+// With quiet the observatories of the users' configs sleep until env.Wake.
 func (c *core) testBox(in boxRequest, live, quiet bool) (*testenv.Env[*boxmain.Box], error) {
 	if live {
 		running := c.box.Load()

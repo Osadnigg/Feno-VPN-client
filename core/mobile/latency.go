@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -57,13 +56,6 @@ const (
 	testsAtOnce  = 20
 	groupSize    = 12 // servers that share one box
 	groupsAtOnce = 3  // a silent server holds up its own group alone; each instance of Xray takes memory
-
-	// lookAround is what an observatory gets to ask its servers: enough for one that is worth having.
-	lookAround = 500 * time.Millisecond
-
-	// A blind balancer gets one short retry. It must not make the compact mobile
-	// check wait through another full request deadline.
-	blindRetryTimeout = 1500 * time.Millisecond
 )
 
 // quiet is the phone for a test: it asks for the networks of the phone, but the news about them are for the connection alone.
@@ -71,33 +63,33 @@ type quiet struct{ Platform }
 
 func (quiet) WatchNetwork(bool) {}
 
-// Latency measures the servers, a JSON list, and returns when all are done.
+// Latency measures the servers, a JSON list, and returns when all are done. In a subscription many servers can have an observatory that asks
+// dozens of others over and over, and all of them together would hold up what is measured: they sleep until a server is silent without them.
 func (t *ServerTest) Latency(platform Platform, servers string, address string, timeoutMs int32, mozilla bool, listener TestListener) error {
 	defer t.cancel()
 	var all []*Server
 	if err := json.Unmarshal([]byte(servers), &all); err != nil {
 		return err
 	}
-	r := &latencyRound{t, platform, all, address, time.Duration(timeoutMs) * time.Millisecond, mozilla, listener, make(chan struct{}, testsAtOnce)}
-	places := make([]int, len(all))
-	for i := range places {
-		places[i] = i
+	r := &latencyRound{t, platform, address, time.Duration(timeoutMs) * time.Millisecond, mozilla, listener, make(chan struct{}, testsAtOnce)}
+	var wait sync.WaitGroup
+	groups := make(chan struct{}, groupsAtOnce)
+	for first := 0; first < len(all); first += groupSize {
+		groups <- struct{}{}
+		wait.Go(func() {
+			defer func() { <-groups }()
+			if t.ctx.Err() == nil {
+				r.group(first, all[first:min(first+groupSize, len(all))])
+			}
+		})
 	}
-	again := r.run(places, true)
-	if len(again) > 0 && t.ctx.Err() == nil {
-		retry := *r
-		if retry.timeout > blindRetryTimeout {
-			retry.timeout = blindRetryTimeout
-		}
-		retry.run(again, false)
-	}
+	wait.Wait()
 	return t.ctx.Err()
 }
 
 type latencyRound struct {
 	*ServerTest
 	platform Platform
-	servers  []*Server
 	address  string
 	timeout  time.Duration
 	mozilla  bool
@@ -105,69 +97,25 @@ type latencyRound struct {
 	slots    chan struct{}
 }
 
-// run measures the servers at these places. In a subscription many servers can have an observatory that asks dozens of others over and over,
-// and all of them together would hold up what is measured. Quietly they sleep. A server that is silent then may only be one whose balancer has
-// chosen blindly: it is not reported yet but returned, to be asked again with its observatory at work.
-func (r *latencyRound) run(places []int, quietly bool) (again []int) {
-	var mu sync.Mutex
-	var wait sync.WaitGroup
-	groups := make(chan struct{}, groupsAtOnce)
-	for group := range slices.Chunk(places, groupSize) {
-		groups <- struct{}{}
-		wait.Go(func() {
-			defer func() { <-groups }()
-			if r.ctx.Err() != nil {
-				return
-			}
-			silent := r.group(group, quietly)
-			mu.Lock()
-			defer mu.Unlock()
-			again = append(again, silent...)
-		})
-	}
-	wait.Wait()
-	slices.Sort(again)
-	return again
-}
-
-func (r *latencyRound) group(places []int, quietly bool) (again []int) {
-	servers := make([]*Server, len(places))
-	for i, place := range places {
-		servers[i] = r.servers[place]
-	}
-	bench := newBench(r.platform, servers, r.mozilla, quietly)
+// group measures the servers that share one box. The first of them has the place first in the list.
+func (r *latencyRound) group(first int, servers []*Server) {
+	bench := newBench(r.platform, servers, r.mozilla, true)
 	defer bench.close()
-	if !quietly {
-		select {
-		case <-r.ctx.Done():
-		case <-time.After(lookAround):
-		}
-	}
-	var mu sync.Mutex
 	var wait sync.WaitGroup
-	for i, place := range places {
+	for i := range servers {
 		r.slots <- struct{}{}
 		wait.Go(func() {
 			defer func() { <-r.slots }()
 			ms := int32(0)
 			if bench.usable[i] && r.ctx.Err() == nil {
-				// A mobile latency check is a single request. The old cold/warm pair
-				// added a five-second tunnel-start allowance before reporting a result.
-				ms, _ = milliseconds(probe.BatchURLTest(r.ctx, bench.box, []string{strconv.Itoa(i)}, r.address, 1, false, r.timeout)[0])
+				ms, _ = milliseconds(probe.BatchURLTest(r.ctx, bench.box, []string{strconv.Itoa(i)}, r.address, 1, r.timeout, bench)[0])
 			}
-			switch {
-			case r.ctx.Err() != nil:
-			case ms == 0 && bench.blind[i]:
-				mu.Lock()
-				defer mu.Unlock()
-				again = append(again, place)
-			default:
-				r.listener.Measured(int32(place), ms)
+			if r.ctx.Err() == nil {
+				r.listener.Measured(int32(first+i), ms)
 			}
 		})
 	}
 	wait.Wait()
-	return again
 }
 
 // Speed loads from and to the nearest server of Speedtest through one server after the other: they share the line of the phone.
@@ -243,8 +191,16 @@ type bench struct {
 	box    *running // nil if it does not start; then no server is usable
 	xray   *xray.Probes
 	usable []bool
-	blind  []bool // its observatory sleeps
+	asleep map[string]int // the places in xray of those whose observatory sleeps
 }
+
+// Blind and Wake are for the test: see probe.Observers.
+func (b *bench) Blind(tag string) bool {
+	_, asleep := b.asleep[tag]
+	return asleep
+}
+
+func (b *bench) Wake(ctx context.Context, tag string) bool { return b.xray.Wake(ctx, b.asleep[tag]) }
 
 func (b *bench) close() {
 	if b.box != nil {
@@ -279,7 +235,7 @@ func (b *bench) startXray(servers []*Server, quietly bool) []*bridge {
 		}
 	}
 	for n := range b.xray.Asleep() {
-		b.blind[places[n]] = true
+		b.asleep[strconv.Itoa(places[n])] = n
 	}
 	return ways
 }
@@ -288,7 +244,7 @@ func newBench(platform Platform, servers []*Server, mozilla, quietly bool) *benc
 	if platform != nil {
 		platform = quiet{platform}
 	}
-	b := &bench{usable: make([]bool, len(servers)), blind: make([]bool, len(servers))}
+	b := &bench{usable: make([]bool, len(servers)), asleep: make(map[string]int)}
 	ways := b.startXray(servers, quietly)
 	var outbounds, endpoints []object
 	for i, server := range servers {
@@ -320,7 +276,6 @@ func newBench(platform Platform, servers []*Server, mozilla, quietly bool) *benc
 	box, err := (&Engine{platform: platform}).create(string(mustJSON(config)), nil, nil, 0)
 	if err != nil {
 		clear(b.usable)
-		clear(b.blind)
 		return b
 	}
 	b.box = box

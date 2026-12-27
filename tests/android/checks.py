@@ -438,21 +438,34 @@ class Checks:
 
     def reach(self, label, swipe=None):
         """Scrolls until the row is above the tabs at the bottom: a tap on what they cover would open one of them."""
-        p = self.phone
-        for _ in range(6):
-            nodes = p.look()
-            tabs = [n["place"][1] for n in nodes if n["about"] == "Подключение"]
-            row = p.find(label, nodes)
-            if row and row["place"][3] < (tabs[-1] if tabs else p.size()[1] * 0.8):
-                break
-            (swipe or p.swipe_up)()
+        for step in range(14):
+            nodes = self.phone.look()
+            row = self.phone.find(label, nodes)
+            if row and self.clear(row, nodes):
+                return row
+            if step == 6: # it may be above: a page keeps its place
+                self.to_the_top()
+            else:
+                (swipe if swipe and step < 6 else self.phone.swipe_up)()
+
+    def clear(self, node, nodes):
+        """Nothing covers it: neither the tabs below, nor the edge above."""
+        tabs = [n["place"][1] for n in nodes if n["about"] == "Подключение"]
+        left, top, right, bottom = node["place"]
+        return bottom - top > 20 and bottom < (tabs[-1] if tabs else self.phone.size()[1] * 0.8)
 
     def applied(self):
         """The connection takes over new lists by itself, a moment later."""
         time.sleep(1.5 * self.phone.slow)
         self.phone.open()
         self.page("Подключение")
-        self.phone.wait(re.compile("^Подключено"), 30)
+        self.connected(30)
+
+    def connected(self, seconds=30):
+        """What stands above the list tells about the connection. The page keeps its place, so it may have to be brought back."""
+        if not self.phone.find(re.compile("^Подключено")):
+            self.to_the_top()
+        self.phone.wait(re.compile("^Подключено"), seconds)
 
     # ---- scenarios, in this order
 
@@ -476,10 +489,11 @@ class Checks:
         p.wait("Проверка", 30)
         if not any(h.get("x-hwid") for h in self.provider.asked) and any(h.get("User-Agent", "").startswith("FenOsa/") for h in self.provider.asked):
             print("    no device id over plain http, as intended")
-        p.wait(re.compile("^Простой сервер"))
+        self.seek("Простой сервер")
         p.shot("servers")
         if [n["text"] for n in p.look() if re.search("[\U0001F1E6-\U0001F1FF]", n["text"])]:
             raise Failed("a flag stands in the name of a server, beside the picture of it")
+        self.to_the_top()
 
     # What stands below the name of each server that real_servers() makes.
     WORDS = {"Простой сервер": "SOCKS", "Германия Reality": "VLESS · TCP · REALITY", "Финляндия Trojan": "Trojan · WS · TLS", "Швеция Hysteria": "Hysteria2 · TLS",
@@ -518,10 +532,11 @@ class Checks:
         p.shell(f"am force-stop {APP}")
         p.open()
         p.wait("Сортировка серверов")
-        p.wait(re.compile("^Простой сервер, "))
+        self.seek("Простой сервер")
         p.wait("Выберите сервер", gone=True)
         p.wait(re.compile("(показать|скрыть) список$"), gone=True)
         p.shot("server-list")
+        self.to_the_top()
 
     def button(self, label, wanted):
         """The round button tells by its colour whether there is a connection."""
@@ -543,7 +558,7 @@ class Checks:
         p.wait(re.compile("^Пока ничего не выбрано"))  # still routes both probes via VPN
         self.page("Подключение")
         self.pick("Простой сервер")
-        p.swipe_down() # to the top of the list, where the button is
+        self.to_the_top() # where the button is
         self.button("Подключиться", "red")
         p.tap("Подключиться", wait=1.5)
         self.consent()
@@ -572,17 +587,20 @@ class Checks:
             time.sleep(1)
 
     def pick(self, name):
-        p = self.phone
-        for _ in range(6):
-            node = self.row(name)
-            if node:
-                return p.tap(node)
-            p.swipe_up()
-        raise Failed(f"the server {name} is not on the list")
+        return self.phone.tap(self.seek(name))
 
-    def row(self, name):
-        """The line of the list; the name alone stands above the list too."""
-        return next((n for n in self.phone.look() if re.match(re.escape(name) + "(,|$)", n["about"])), None)
+    def to_the_top(self):
+        for _ in range(3):
+            self.phone.swipe_down()
+
+    def seek(self, name):
+        """The list is sorted by latency, so on a small screen any server may be below the edge."""
+        # The name alone stands above the list too, but without a description.
+        node = self.reach(lambda n: re.match(re.escape(name) + "(,|$)", n["about"]))
+        if not node:
+            self.phone.shot("missing")
+            raise Failed(f"the server {name} is not on the list")
+        return node
 
     def protocols(self):
         """The connection works with each kind of server."""
@@ -607,7 +625,7 @@ class Checks:
             width, height = p.size()
             p.shell(f"input swipe {width // 2} {height * 4 // 10} {width // 2} {height * 8 // 10} 200")
         self.pick("Простой сервер")
-        p.wait(re.compile("^Подключено"), 30)
+        self.connected()
         if wrong:
             raise Failed("; ".join(wrong))
 
@@ -616,30 +634,50 @@ class Checks:
         p = self.phone
         p.open()
         self.page("Подключение")
-        for _ in range(3):
-            p.swipe_down()
         silent, names = [], ["Германия Reality", "Простой сервер"] if len(self.provider.links) > 1 else ["Простой сервер"]
-        for i in range(24):
+        for i in range(self.options.changes):
             name = names[i % len(names)]
-            node = self.row(name)
-            if not node:
-                self.pick(name)
-            else:
-                p.tap(node, wait=0.2)
+            if i % 2 == 0:
+                self.to_the_top()
+            p.tap(self.seek(name), wait=0.2)
             end = time.time() + 14 * p.slow
             while time.time() < end:
-                nodes = p.look()
-                if p.find(re.compile("^Подключено"), nodes) and any(n["text"] == name for n in nodes):
+                if p.find(re.compile("^" + re.escape(name) + ", Подключён")):
                     break
             else:
                 p.shot(f"silent-{i}")
                 silent.append(f"{i} {name}")
+                print(f"    {i} {name}: " + " / ".join(self.states().values()), flush=True)
                 print("    " + " / ".join(self.journal()[-6:]), flush=True)
                 p.open()
                 self.page("Подключение")
-        print(f"    24 changes, {len(silent)} without an answer")
+        print(f"    {self.options.changes} changes, {len(silent)} without an answer")
         if silent:
             raise Failed(f"no answer after the changes {silent}")
+
+    def states(self, nodes=None):
+        """The servers of the list that are on the screen, from top to bottom: the upper edge of each and what is said about it."""
+        return {n["place"][1]: n["about"] for n in nodes or self.phone.look() if n["about"].split(", ")[0] in self.WORDS}
+
+    def steady(self):
+        """After a tap on a server the list does not move by itself: the next tap would hit another server."""
+        p = self.phone
+        p.open()
+        self.page("Подключение")
+        moved = []
+        for name in ["Германия Reality", "Простой сервер"] * 2 if len(self.provider.links) > 1 else ["Простой сервер"]:
+            self.to_the_top()
+            p.tap(self.seek(name), wait=0)
+            edges, end = [], time.time() + 7 * p.slow
+            while time.time() < end:
+                nodes = p.look()
+                line = next((n["text"] for n in nodes if n["text"].startswith(("Подключаемся", "Проверяем", "Подключено"))), "")
+                edges.append((min(self.states(nodes), default=0), line))
+            print(f"    {name}: " + ", ".join(f"{edge} {line}" for edge, line in dict.fromkeys(edges)), flush=True)
+            if len({edge for edge, _ in edges}) > 1:
+                moved.append(name)
+        if moved:
+            raise Failed(f"the list has moved after a tap on {moved}")
 
     def journal(self):
         """What the engine has written, as the user sees it."""
@@ -758,6 +796,7 @@ class Checks:
         self.provider.routing = {"DirectSites": ["domain:example.net", "domain:example.org"]}
         p.open()
         self.page("Подключение")
+        self.to_the_top()
         p.tap("Обновить подписку", wait=2)
         self.applied()
         self.goes("one", "example.net", "direct")
@@ -777,6 +816,7 @@ class Checks:
         self.remove("Через VPN", "Сайты")
         self.provider.routing = None
         self.page("Подключение")
+        self.to_the_top()
         p.tap("Обновить подписку", wait=2)
         self.applied()
 
@@ -923,13 +963,15 @@ class Checks:
         p = self.phone
         p.open()
         self.page("Подключение")
-        left, top, right, bottom = self.row("Простой сервер")["place"]
+        left, top, right, bottom = self.seek("Простой сервер")["place"]
         p.shell(f"input swipe {(left + right) // 2} {(top + bottom) // 2} {(left + right) // 2} {(top + bottom) // 2} 900")
         item = p.wait(lambda n: n["text"] == "Проверить скорость")  # the button above the list has the same name, but no text
         p.shot("server-menu")
         p.tap(item)
         p.wait(re.compile("^Замер "), 60, gone=True)
-        p.wait(re.compile("Мбит/с"), 60)
+        speed = re.compile("Мбит/с")
+        self.reach(speed)
+        print("    " + re.sub(" +", " ", p.wait(speed)["text"]), flush=True)
         p.shot("speed")
 
     def disconnect(self):
@@ -937,6 +979,7 @@ class Checks:
         p = self.phone
         p.open()
         self.page("Подключение")
+        self.to_the_top()
         p.tap("Отключиться")
         p.wait("Отключено", 20)
         self.button("Подключиться", "red")
@@ -982,7 +1025,7 @@ class Checks:
         p.tap("Проверить задержку")
         time.sleep(4)
         self.pick("Нидерланды")
-        p.swipe_down()
+        self.to_the_top()
         time.sleep(1)
         p.shot("picture-off")
         p.tap("Подключиться", wait=1.5)
@@ -1012,7 +1055,7 @@ class Checks:
             p.shell("settings put secure install_non_market_apps 1")
         self.start()
         self.pick("Простой сервер")
-        p.swipe_down()
+        self.to_the_top()
         p.tap("Подключиться", wait=1.5)
         self.consent()
         p.wait(re.compile("^Подключено"), 40)
@@ -1075,16 +1118,48 @@ class Checks:
         if p.find(news):
             raise Failed("it offers the version that it has")
 
+    def replaced(self):
+        """The published version makes room for this one: the key is the same, and everything stays as it was."""
+        p = self.phone
+        if not self.options.published:
+            return print("    no published package to begin with: see --published")
+        after = self.version()
+        p.adb("uninstall", APP)
+        if p.api < 23:
+            p.restart()
+        p.adb("install", self.options.published, timeout=1200)
+        before = self.version()
+        self.start()
+        self.pick("Простой сервер")
+        self.to_the_top()
+        p.tap("Подключиться", wait=1.5)
+        self.consent()
+        self.connected(40)
+        self.add_app("Без VPN", "probe.one", f"Probe {PROBE}.one")
+        self.applied()
+        p.adb("install", "-r", self.options.apk, timeout=1200)
+        if self.version() != after:
+            raise Failed(f"still version {self.version()}")
+        print(f"    {before} → {after}")
+        time.sleep(12)
+        self.goes("one", "example.com", "direct") # the list is still there, and the VPN has come back by itself
+        self.goes("two", "example.com", "vpn")
+        p.open()
+        self.connected()
+        p.shot("replaced")
+
 
 def main():
     options = argparse.ArgumentParser()
     options.add_argument("--apk", required=True)
     options.add_argument("--probes", required=True)
     options.add_argument("--old", help="the same package with an older version, built with -PfenoReleases=http://127.0.0.1:8000, for the check of the update")
+    options.add_argument("--published", help="the same package of the last release, for the check that this one can take its place")
     options.add_argument("--sing-box")
     options.add_argument("--xray")
     options.add_argument("--host", default="10.0.2.2", help="the address of this computer for the phone; this one is right for an emulator")
     options.add_argument("--shots", default="shots")
+    options.add_argument("--changes", type=int, default=24, help="how many times the check «switches» changes the server")
     options.add_argument("--slow", type=int, default=1, help="how many times longer to wait, for an emulator of another processor")
     options.add_argument("scenarios", nargs="*")
     options = options.parse_args()
@@ -1098,8 +1173,8 @@ def main():
         print(phone.adb("install", "-r", package, timeout=1200).strip().splitlines()[-1], os.path.basename(package), flush=True)
     phone.adb("reverse", "tcp:8000", "tcp:8000")
     checks = Checks(phone, exit_server, provider, options)
-    every = ["start", "latency", "group", "connect", "protocols", "switches", "without_vpn", "on_both_lists", "only_selected", "sites", "with_provider",
-             "performance", "network", "killed", "speed", "keyboard", "screens", "disconnect", "update"]
+    every = ["start", "latency", "group", "connect", "protocols", "steady", "switches", "without_vpn", "on_both_lists", "only_selected", "sites", "with_provider",
+             "performance", "network", "killed", "speed", "keyboard", "screens", "disconnect", "update", "replaced"]
     failed = []
     for name in options.scenarios or every:
         started = time.time()

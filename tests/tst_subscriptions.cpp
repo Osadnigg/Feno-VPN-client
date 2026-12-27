@@ -8,6 +8,7 @@
 #include "include/subscription/GroupDiff.h"
 #include "include/subscription/ImportReport.h"
 #include "include/subscription/JobQueue.h"
+#include "include/subscription/Placeholder.h"
 #include "include/subscription/ServerNotes.h"
 #include "include/subscription/reading/AmneziaExport.h"
 #include "include/subscription/reading/Formats.h"
@@ -194,6 +195,45 @@ private slots:
         }
         QCOMPARE(notes({{"Profile-Title", "Header"}}, body).title, u"Header"_s);
         QVERIFY(!notes({}, "ss://x").valid);
+    }
+
+    void placeholders_data() {
+        QTest::addColumn<QByteArray>("document");
+        QTest::addColumn<QString>("name"); // null when a server is real
+        const QByteArray stub = "vless://00000000-0000-0000-0000-000000000000@0.0.0.0:1?type=tcp#App%20not%20supported";
+        const QByteArray other = "trojan://x@127.0.0.1:1#Support";
+        const auto vmess = [](const char *json) -> QByteArray { return "vmess://" + QByteArray(json).toBase64(); };
+        const auto said = u"App not supported"_s;
+        QTest::newRow("links") << QByteArray("# comment\r\n" + stub + "\r\n\r\n" + other + "\r\n") << said;
+        QTest::newRow("base64") << QByteArray(stub + "\n" + other).toBase64() << said;
+        QTest::newRow("base64 for addresses") << QByteArray(stub + "\n" + other + "???>>>~~~").toBase64(QByteArray::Base64UrlEncoding) << said;
+        QTest::newRow("a real one among them") << QByteArray(stub + "\nvless://x@a.example:443#Real") << QString();
+        QTest::newRow("another port of this computer") << QByteArray("socks://127.0.0.1:1080#Local") << QString();
+        QTest::newRow("a port that begins with 1") << QByteArray("socks://x@127.0.0.1:10808#Local") << QString();
+        QTest::newRow("any port of nowhere") << QByteArray("vless://x@0.0.0.0:443#No") << u"No"_s;
+        QTest::newRow("without a name") << QByteArray("vless://x@0.0.0.0:1") << u"0.0.0.0"_s;
+        QTest::newRow("vmess") << vmess(R"({"add":"0.0.0.0","port":"1","ps":"App not supported"})") << said;
+        QTest::newRow("real vmess") << vmess(R"({"add":"a.example","port":"1","ps":"Real"})") << QString();
+        QTest::newRow("Xray configs") << QByteArray(R"([{"remarks":"App not supported","outbounds":[
+            {"protocol":"vless","tag":"proxy","settings":{"vnext":[{"address":"0.0.0.0","port":1}]}},{"protocol":"freedom","tag":"direct"}]}])") << said;
+        QTest::newRow("one real Xray config") << QByteArray(R"([{"remarks":"No","outbounds":[{"protocol":"vless","settings":{"address":"0.0.0.0","port":1}}]},
+            {"remarks":"Real","outbounds":[{"protocol":"trojan","settings":{"servers":[{"address":"a.example","port":443}]}}]}])") << QString();
+        QTest::newRow("sing-box") << QByteArray(R"({"outbounds":[{"type":"selector","tag":"all","outbounds":["No"]},
+            {"type":"vless","tag":"No","server":"0.0.0.0","server_port":1},{"type":"direct","tag":"direct"}]})") << u"No"_s;
+        QTest::newRow("WireGuard of Xray") << QByteArray(R"({"outbounds":[{"protocol":"vless","settings":{"address":"0.0.0.0","port":1}},
+            {"protocol":"wireguard","settings":{"address":["10.0.0.2/32"],"peers":[{"endpoint":"a.example:51820"}]}}]})") << QString();
+        QTest::newRow("nothing") << QByteArray() << QString();
+        QTest::newRow("only comments") << QByteArray("#profile-title: x\n") << QString();
+        QTest::newRow("a page") << QByteArray("<html>0.0.0.0:1</html>") << QString();
+        QTest::newRow("torn JSON") << QByteArray(R"({"outbounds":[{"server":"0.0.0.0")") << QString();
+    }
+
+    void placeholders() {
+        QFETCH(QByteArray, document);
+        QFETCH(QString, name);
+        const auto found = PlaceholderIn(document);
+        QCOMPARE(found.has_value(), !name.isNull());
+        if (found) QCOMPARE(*found, name);
     }
 
     void updateIntervals_data() {

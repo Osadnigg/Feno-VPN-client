@@ -271,7 +271,12 @@ def animation_ticks(app):
 
 
 def less_motion():
-    """Whether this Mac is set to "Reduce motion", as those of GitHub are."""
+    """Whether the system is set to do without animations, as the machines of GitHub with Windows and macOS are."""
+    if sys.platform == "win32":
+        import ctypes
+        enabled = ctypes.c_int(1)
+        ctypes.windll.user32.SystemParametersInfoW(0x1042, 0, ctypes.byref(enabled), 0)  # SPI_GETCLIENTAREAANIMATION
+        return not enabled.value
     if sys.platform != "darwin":
         return False
     asked = subprocess.run(["defaults", "read", "com.apple.universalaccess", "reduceMotion"], capture_output=True, text=True)
@@ -1182,6 +1187,7 @@ def updates(t):
     app.until(lambda: t.fx.times(sums) == 1, 20, "the program looks by itself")
     time.sleep(1)
     t.expect(not app.find(cls="Fenosa::Question"), "and keeps quiet when there is nothing to say")
+    app.click(cls="Fenosa::NavButton", text="Настройки")
     app.click(**button)
     answers("Не удалось проверить обновления")
     shot(app, "updates-failed", cls="Fenosa::Question")
@@ -1369,6 +1375,20 @@ def known_names(t):
     t.fx.subscriptions["incy"] = ([link(port, "Для INCY")], {"profile-title": "Known"})
     agents, said = asked("incy")
     t.expect(agents[:2] == ["FenOsa", "INCY"] and names(app) == ["Для INCY"], f"asked as {agents}, servers {names(app)}, said: {said}")
+
+    # Others answer 200, but with links to nowhere.
+    stub = "vless://00000000-0000-0000-0000-000000000000@0.0.0.0:1?encryption=none&type=tcp&security=none#"
+    t.fx.subscriptions["stub"] = ([stub + "App not supported"], {"profile-title": "Stub"})
+    t.fx.for_app[("stub", "Happ")] = [link(port, "Для Happ")]
+    agents, said = asked("stub")
+    t.expect(agents[:3] == ["FenOsa", "INCY", "Happ"] and names(app) == ["Для Happ"], f"placeholders: asked as {agents}, servers {names(app)}, said: {said}")
+
+    # When nobody gets more than that, the servers stay and the user learns what the provider says.
+    t.fx.subscriptions["stub"] = ([stub + "Subscription expired"], {"profile-title": "Stub"})
+    del t.fx.for_app[("stub", "Happ")]
+    agents, said = asked("stub")
+    t.expect(agents[:3] == ["FenOsa", "INCY", "Happ"] and names(app) == ["Для Happ"], f"only placeholders: asked as {agents}, servers {names(app)}")
+    t.expect("заглушку" in said and "Subscription expired" in said, f"the user hears what the provider says: {said}")
 
     t.fx.subscriptions["open"] = ([link(port, "Для всех")], {"profile-title": "Open"})
     agents, said = asked("open")

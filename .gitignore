@@ -95,5 +95,10 @@ srslist.h
 /FenOsa
 /aqtinstall.log
 
+# What a build leaves here for a release
+/Feno-*.apk
+/Feno-*.zip
+/Feno-*.dmg
+
 !/script/srslist.h
 /AGENTS.md
