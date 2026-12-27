@@ -278,7 +278,7 @@ namespace Fenosa {
     void Questions::rightsGiven() {
         Engine::EngineEvents::CoreRightsGiven();
         restartCore();
-        tell(QStringLiteral("rights"), tr("Права выданы"), tr("Теперь подключитесь ещё раз."));
+        tell(QStringLiteral("rights"), tr("Права выданы"), tr("Режим «Все приложения» готов к работе. Если VPN выключен, подключитесь ещё раз."));
     }
 
     void Questions::systemProxyNeedsMixedInbound() {
