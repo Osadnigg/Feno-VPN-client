@@ -24,10 +24,7 @@
 
 <div align="center">
 
-<picture>
-<source media="(prefers-color-scheme: light)" srcset="res/public/preview-light.png">
 <img src="res/public/preview.png" width="800" alt="Главное окно Feno: выбранный сервер, кнопка подключения и список серверов">
-</picture>
 
 </div>
 

@@ -148,7 +148,7 @@ namespace Subscription {
                 const auto balancers = config["routing"].toObject()["balancers"].toArray();
                 if (!std::any_of(balancers.begin(), balancers.end(), [](const QJsonValue &b) {
                     const auto strategy = b.toObject()["strategy"].toObject()["type"].toString();
-                    return strategy == QLatin1String("leastPing") || strategy == QLatin1String("leastLoad");
+                    return !strategy.compare(QLatin1String("leastPing"), Qt::CaseInsensitive) || !strategy.compare(QLatin1String("leastLoad"), Qt::CaseInsensitive);
                 })) continue;
                 QJsonObject safe;
                 for (const auto key : {"remarks", "inbounds", "outbounds", "routing", "dns", "observatory", "burstObservatory"})

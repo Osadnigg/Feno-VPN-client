@@ -17,6 +17,7 @@
 #include <QPainter>
 #include <QPushButton>
 #include <QRandomGenerator>
+#include <QLocale>
 #include <QScrollBar>
 #include <QScreen>
 #include <QTextStream>
@@ -152,6 +153,7 @@ static void settle() {
 int main(int argc, char **argv) {
     QApplication app(argc, argv);
     app.setStyle("Fusion");
+    QLocale::setDefault(QLocale(QLocale::Russian, QLocale::Russia)); // numbers as its users see them
     const QString out = argc > 1 ? QString::fromLocal8Bit(argv[1]) : ".";
     const QString filter = argc > 2 ? argv[2] : "";
     QDir().mkpath(out);
