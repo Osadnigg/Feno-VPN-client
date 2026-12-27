@@ -385,7 +385,6 @@ int main(int argc, char **argv) {
             };
             const double reset = time([&] { emit fake.serversReset(); settle(); });
             const double search = time([&] { list->servers()->setQuery("#2"); settle(); list->servers()->setQuery(""); settle(); });
-            const double sort = time([&] { list->servers()->setOrder(ServerModel::Order::Latency); settle(); });
             const double updates = time([&] {
                 for (int i = 0; i < count; ++i) list->servers()->update({fake.list.at(i)});
             });
@@ -396,7 +395,7 @@ int main(int argc, char **argv) {
                     list->viewport()->repaint();
                 }
             }) / 60;
-            log << count << " rows: reset " << reset << " ms, search " << search << " ms, sort " << sort << " ms, one scroll frame " << scroll << " ms" << Qt::endl;
+            log << count << " rows: reset " << reset << " ms, search " << search << " ms, one scroll frame " << scroll << " ms" << Qt::endl;
         }
     }
     return 0;

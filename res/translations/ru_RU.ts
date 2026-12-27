@@ -4765,10 +4765,6 @@ Feno продолжает попытки в фоне; перезапуск Feno 
 <context>
     <name>Fenosa::EngineBackend</name>
     <message>
-        <source>%1: %2</source>
-        <translation>%1: %2</translation>
-    </message>
-    <message>
         <source>Xray %1</source>
         <translation>Xray %1</translation>
     </message>
