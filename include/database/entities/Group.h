@@ -88,8 +88,9 @@ namespace Configs {
         bool Resort();
         bool Reposition(const QList<int> &changed); // when only these profiles have changed
 
-        // Makes this the group's own order, as an update of a subscription does. Those that are not named go to the end.
-        void Arrange(const QList<int> &order);
+        // What an update of a subscription does, in one step: nobody sees the old servers next to the new ones. The order becomes the
+        // group's own, and those that it does not name go to the end.
+        void Exchange(const QList<int> &leaving, const QList<int> &joining, const QList<int> &order);
 
     private:
         friend class GroupSorter;

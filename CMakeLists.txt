@@ -277,6 +277,8 @@ set(PROJECT_SOURCES
         src/subscription/ImportReportBox.cpp
         include/subscription/JobQueue.h
         src/subscription/JobQueue.cpp
+        include/subscription/OtherWords.h
+        src/subscription/OtherWords.cpp
         include/subscription/Outcome.h
         src/subscription/Outcome.cpp
         include/subscription/ParseReport.h

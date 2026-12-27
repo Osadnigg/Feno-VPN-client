@@ -278,6 +278,15 @@ private slots:
         QCOMPARE(group.DisplayedProfiles(), (Ids{1, 3, 4}));
     }
 
+    // An update of a subscription: 2 goes, 9 and 8 come, 3 is not in the document and 7 was never a member.
+    void exchanged() {
+        TestGroup group({1, 2, 3, 4});
+        group.PinProfiles({2, 4});
+        group.Exchange({2}, {9, 8}, {9, 4, 1, 8, 7});
+        QCOMPARE(group.Profiles(), (Ids{9, 4, 1, 8, 3}));
+        QCOMPARE(group.DisplayedProfiles(), (Ids{4, 9, 1, 8, 3}));
+    }
+
     void namedOrders() {
         TestGroup group({1, 2, 3, 4});
         group.custom_order = {3, 9, 1, 3};

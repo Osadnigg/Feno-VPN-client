@@ -748,7 +748,7 @@ def choosers(t):
         found = {}
         for (number, tun), files in dumped(t, folder).items():
             if not tun:
-                text = json.dumps(files["xray"] or {})
+                text = json.dumps(files.get("xray") or {})
                 found.setdefault(titles[number], []).append(([port for port in (silent, slow, quick) if f'"port": {port}' in text], "provider.example" in text))
         return found
 
@@ -776,6 +776,136 @@ def choosers(t):
     app.until(lambda: t.fx.times("/sub/one") >= before + 2, what="the subscription is asked for under both names")
     app.until(lambda: ways()[auto] == [([silent, slow, quick], True)], 20, "the rules of the provider are inside")
     t.expect(names(app).count(auto) == 1, f"no server comes twice: {names(app)}")
+
+
+def test_latencies(app):
+    """The test of all servers, until everything that follows it has come to an end too."""
+    app.click(cls="Fenosa::ActionTile", has="Проверить задержку")
+    app.wait(20, cls="Fenosa::ActionTile", has="Остановить")
+    app.wait(90, cls="Fenosa::ActionTile", has="Проверить задержку")
+
+
+def stored(app):
+    """Name -> (latency, the settings as text) of the servers in the list."""
+    with app.database() as db:
+        listed = json.loads(db.execute("SELECT profiles_json FROM groups WHERE url <> ''").fetchone()[0])
+        rows = {number: (name, latency, text) for number, name, latency, text in db.execute("SELECT id, name, latency, outbound_json FROM profiles")}
+    return {rows[number][0]: rows[number][1:] for number in listed if number in rows}
+
+
+@check
+def other_words(t):
+    """38. A server that does not answer gets what the provider gives Happ or INCY, by itself; what does not help either is taken back."""
+    quick, hidden, silent, dead = t.fx.server(0.01), t.fx.server(0.01), t.fx.server(dead=True), t.fx.server(dead=True)
+    links = [link(quick, "Живой"), link(silent, "Молчун"), link(silent, "Мёртвый")]
+    # Happ gets the same links, only INCY more than that.
+    t.fx.for_app["one", "INCY"] = [whole(quick, "Живой"), whole(hidden, "Молчун"), whole(dead, "Мёртвый")]
+    folder = t.data(sub_auto_update="-5", url_test_timeout_ms="2000")
+    app = t.start(folder)
+    t.subscribe(app, "one", "Локальная", links)
+    has = lambda name, port: str(port) in stored(app)[name][1]
+    t.expect(has("Живой", quick) and has("Молчун", silent), "new servers are those of the links")
+    whole_ones = lambda: sorted(name for name, (_, text) in stored(app).items() if "outbounds" in text)
+    t.expect(whole_ones() == [], f"none is taken from the other apps without a need: {whole_ones()}")
+
+    test_latencies(app)
+    app.until(lambda: has("Молчун", hidden) and stored(app)["Молчун"][0] > 0, 60, "the silent server answers in the words for INCY")
+    app.until(lambda: has("Мёртвый", silent) and stored(app)["Мёртвый"][0] < 0, 60, "one that is silent in both keeps the link")
+    t.expect(whole_ones() == ["Молчун"], f"the others stay as they were: {whole_ones()}")
+    t.expect(names(app).count("Молчун") == 1 and len(names(app)) == 3, f"nothing comes twice: {names(app)}")
+
+    # The provider does not tell the other apps anything this time.
+    t.fx.only_for["one"] = "FenOsa"
+    before = groups(app)["Локальная"]["updated"]
+    time.sleep(1.1)
+    app.click(cls="Fenosa::ActionTile", has="Обновить")
+    app.until(lambda: groups(app)["Локальная"]["updated"] > before, 40, "the update has ended")
+    t.expect(has("Молчун", hidden) and stored(app)["Молчун"][0] > 0, f"what works stays: {stored(app)['Молчун'][0]} ms")
+    stop(app)
+
+    # And after a restart, when nothing is known yet, a server that has fallen silent makes Feno ask again.
+    del t.fx.only_for["one"]
+    t.fx.subscriptions["one"] = ([link(dead, "Живой"), *links[1:]], t.fx.subscriptions["one"][1])
+    db = sqlite3.connect(os.path.join(folder, "config", "fenosa.db"))
+    with db:
+        db.execute("UPDATE profiles SET outbound_json = replace(outbound_json, ?, ?) WHERE name = 'Живой'", (str(quick), str(dead)))
+    db.close()
+    app = t.start(folder)
+    t.expect(has("Живой", dead), "the server has moved, and nobody has told")
+    test_latencies(app)
+    app.until(lambda: has("Живой", quick) and stored(app)["Живой"][0] > 0, 90, "it is found again")
+
+
+@check
+def exchange(t):
+    """39. An update never shows the old servers next to the new ones, and clears away what an update that was cut short has left twice."""
+    old, new, count = t.fx.server(0.01), t.fx.server(0.01), 300
+    some = lambda port, first=0: [link(port, f"Сервер {n}") for n in range(first, first + count)]
+    folder = t.data(sub_auto_update="-5")
+    app = t.start(folder)
+    t.subscribe(app, "many", "Много", some(old))
+    path = os.path.join(folder, "config", "fenosa.db")
+
+    def listed(db):
+        return json.loads(db.execute("SELECT profiles_json FROM groups WHERE url <> ''").fetchone()[0])
+
+    def update(links, what, arrived):
+        """Updates the subscription and returns the longest list of servers that anybody could see on the way."""
+        most, over = [0], threading.Event()
+
+        def look():
+            db = sqlite3.connect(path, timeout=10)
+            while not over.is_set():
+                most[0] = max(most[0], len(listed(db)))
+            db.close()
+
+        watch = threading.Thread(target=look)
+        watch.start()
+        try:
+            t.fx.subscriptions["many"] = (links, t.fx.subscriptions["many"][1])
+            app.click(cls="Fenosa::ActionTile", has="Обновить")
+            app.until(arrived, 60, what)
+            time.sleep(1)
+        finally:
+            over.set()
+            watch.join()
+        return most[0]
+
+    with app.database() as db:
+        before = listed(db)
+    most = update(some(new), "all servers have moved", lambda: all(str(new) in text for _, text in stored(app).values()))
+    t.expect(most == count, f"{count} servers with new settings: at most {most} in the list")
+    with app.database() as db:
+        t.expect(listed(db) == before, "each has kept its row")
+    most = update(some(new, count // 2), "half of the servers are others", lambda: f"Сервер {count + 1}" in stored(app))
+    t.expect(most == count, f"{count // 2} went and as many came: at most {most} in the list")
+    with app.database() as db:
+        left = db.execute("SELECT count(*) FROM profiles").fetchone()[0]
+        t.expect(left == count, f"nothing is left of those that went: {left} rows")
+    stop(app)
+
+    # As 1.5.1 could leave it: all servers once more without a latency, and rows that no list has.
+    db = sqlite3.connect(path)
+    with db:
+        numbers = listed(db)
+        db.execute("UPDATE profiles SET latency = 77")
+        columns = "type, name, gid, outbound_json, endpoint_json"
+        for _ in range(2):
+            db.execute(f"INSERT INTO profiles (id, {columns}, created_at, updated_at) SELECT id + (SELECT max(id) FROM profiles), {columns}, 1, 1 "
+                       f"FROM profiles WHERE id <= ?", (max(numbers),))
+        twice = [number for (number,) in db.execute("SELECT id FROM profiles WHERE id > ? ORDER BY id", (max(numbers),))][:count]
+        db.execute("UPDATE groups SET profiles_json = ? WHERE url <> ''", (json.dumps(numbers + twice),))
+        db.execute("UPDATE entity_ids SET profile_last_id = (SELECT max(id) FROM profiles)")
+    db.close()
+    app = t.start(folder)
+    app.until(lambda: app.rows(limit=0)["count"] == 2 * count, 30, "the list has every server twice")
+    app.click(cls="Fenosa::ActionTile", has="Обновить")
+    app.until(lambda: app.rows(limit=0)["count"] == count, 60, "every server is there once again")
+    time.sleep(1)
+    with app.database() as db:
+        rows = db.execute("SELECT id, latency FROM profiles ORDER BY id").fetchall()
+        t.expect(sorted(listed(db)) == sorted(numbers) == [number for number, _ in rows], f"the old rows are left, and only they: {len(rows)}")
+        t.expect({latency for _, latency in rows} == {77}, "with the latencies that they had")
 
 
 def whole(port, name, **rules):
@@ -1514,7 +1644,7 @@ def known_names(t):
 
     t.fx.subscriptions["open"] = ([link(port, "Для всех")], {"profile-title": "Open"})
     agents, said = asked("open")
-    t.expect(agents[0] == "FenOsa" and "INCY" not in agents, f"a provider that serves Feno is asked as {agents}")
+    t.expect(agents == ["FenOsa", "Happ", "INCY"], f"a provider that serves Feno is asked once what it gives the other apps: {agents}")
 
 
 def answer_routes(app, titles):

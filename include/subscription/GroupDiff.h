@@ -41,7 +41,7 @@ namespace Subscription {
     };
 
     struct ArrivedServer {
-        // Its row in the database, -1 when it could not be saved.
+        // Its row in the database, or a number below -1 as long as it has none; -1 when it could not be saved.
         int id = -1;
         // The group had exactly this server, and id is the old row.
         bool same = false;
@@ -60,11 +60,10 @@ namespace Subscription {
     };
 
     struct GroupChanges {
-        // The group's servers in the subscription's order.
+        // The group's servers in the subscription's order: the old rows, and the numbers of those that are new.
         QList<int> order;
         QList<ServerUpdate> updates;
-        // Rows to delete: servers that are gone, and new rows whose settings move into an old one.
-        QList<int> obsolete;
+        QList<int> obsolete; // rows to delete, whose servers are gone
         QStringList added;
         QStringList updated;
         QStringList deleted;

@@ -1,10 +1,6 @@
 // FenOsa · 2026-12-23 · GPL-3.0
 #include "include/subscription/GroupRefresh.h"
 
-#include <QJsonArray>
-#include <QJsonDocument>
-#include <QJsonObject>
-
 #include "include/base/UserLog.h"
 #include "include/routing/GroupRoute.h"
 #include "include/database/DatabaseManager.h"
@@ -29,17 +25,6 @@
 namespace Subscription {
     namespace {
         using Failure = UpdateOutcome::Failure;
-
-        // The rules of a provider that name sites or addresses. What leads from one choice of servers to the next has to stay.
-        QJsonObject withoutProviderRules(QJsonObject routing) {
-            QJsonArray kept;
-            for (const auto &item : routing["rules"].toArray()) {
-                const auto rule = item.toObject();
-                if (rule.contains(QLatin1String("balancerTag")) || rule.contains(QLatin1String("inboundTag"))) kept.append(rule);
-            }
-            routing["rules"] = kept;
-            return routing;
-        }
 
         // Whether the text may become the name of a group by itself: short, and neither an address nor markup.
         bool isFitName(const QString &name, const QUrl &address) {
@@ -68,8 +53,8 @@ namespace Subscription {
         }
     }
 
-    GroupRefresh::GroupRefresh(int gid, Surface surface, Tests tests)
-        : group(Configs::dataManager->groupsRepo->GetGroup(gid)), surface(surface), tests(std::move(tests)), outcome{.gid = gid} {}
+    GroupRefresh::GroupRefresh(int gid, Surface surface, Tests tests, QSet<int> silent)
+        : group(Configs::dataManager->groupsRepo->GetGroup(gid)), surface(surface), tests(std::move(tests)), outcome{.gid = gid}, silent(std::move(silent)) {}
 
     UpdateOutcome GroupRefresh::run() {
         if (!load() || !worthTaking() || !makeRoom() || !takeServers()) return outcome;
@@ -121,52 +106,36 @@ namespace Subscription {
         // Now, as the document is not kept.
         wantsRouting = group->import_sub_route;
         if (wantsRouting) download.routing = RoutingOf(download);
-        const bool lacksRouting = wantsRouting && download.routing.isEmpty();
-        const bool lacksPins = ServerTwins::mayComplete(download.body);
-        const bool lacksChoices = ServerTwins::mayStandForMany(download.body);
-        QByteArray alternate;
-        if ((lacksRouting || lacksPins || lacksChoices) && !identity.userAgent.startsWith(QLatin1String("Happ/"), Qt::CaseInsensitive)) {
-            const auto routing = AskForRouting(url, identity, &alternate, lacksPins || lacksChoices);
-            if (lacksRouting) download.routing = routing;
-            if (group->url.trimmed() != url || wantsRouting != group->import_sub_route) {
-                outcome.failure = Failure::Fetch;
-                outcome.error = QObject::tr("The subscription settings changed during the update.");
-                return false;
-            }
-            twins.learn(alternate);
-        }
-        if (lacksChoices) {
-            // Only an unambiguous entry that chooses the best server by itself can replace a single VLESS link.
-            // Never bring across unrelated listeners, file logging or API configuration.
-            QSet<QString> seen, repeated;
-            for (const auto &entry : QJsonDocument::fromJson(alternate).array()) {
-                const auto config = entry.toObject();
-                const auto name = config["remarks"].toString();
-                if (name.isEmpty()) continue;
-                if (seen.contains(name)) repeated.insert(name);
-                seen.insert(name);
-                const auto balancers = config["routing"].toObject()["balancers"].toArray();
-                if (!std::any_of(balancers.begin(), balancers.end(), [](const QJsonValue &b) {
-                    const auto strategy = b.toObject()["strategy"].toObject()["type"].toString();
-                    return !strategy.compare(QLatin1String("leastPing"), Qt::CaseInsensitive) || !strategy.compare(QLatin1String("leastLoad"), Qt::CaseInsensitive);
-                })) continue;
-                QJsonObject safe;
-                for (const auto key : {"remarks", "inbounds", "outbounds", "routing", "dns", "observatory", "burstObservatory"})
-                    if (config.contains(key)) safe.insert(key, config[key]);
-                if (!wantsRouting) safe["routing"] = withoutProviderRules(safe["routing"].toObject());
-                ReadDocument(QJsonDocument(QJsonArray{safe}).toJson(QJsonDocument::Compact),
-                             {.server = [&](ServerPtr p) { if (p->Custom()) balanced.insert(name, p); }});
-            }
-            for (const auto &name : repeated) balanced.remove(name);
+        askOthers();
+        if (group->url.trimmed() != url || wantsRouting != group->import_sub_route) {
+            outcome.failure = Failure::Fetch;
+            outcome.error = QObject::tr("The subscription settings changed during the update.");
+            return false;
         }
         nameless = group->name.isEmpty() || group->name == QUrl(url).host() || (group->sub_last_update == 0 && group->name == QStringLiteral("Подписка"));
         options = group->sub_options;
         filter.emplace(options);
         cleanup.emplace(group);
-        if (lacksPins && alternate.isEmpty()) EachServer(cleanup->servers(), [this](const ServerPtr &server) { twins.learn(*server); });
+        if (hasAskedOthers) {
+            EachServer(cleanup->servers(), [this](const ServerPtr &server) {
+                words.remember(server, server->IsUnavailable() || silent.contains(server->id), othersFailed);
+                if (othersFailed) twins.learn(*server);
+            });
+        }
         for (const auto &warning : filter->warnings()) LogForUser(QObject::tr("Filters of %1: %2").arg(group->name, warning));
         if (filter->countries().active()) verdicts = Configs::dataManager->groupsRepo->CountryVerdicts(group->id);
         return true;
+    }
+
+    // Other apps may get more than links: the rules, the pins of certificates, and all addresses of a server that chooses from many.
+    void GroupRefresh::askOthers() {
+        if (OtherWords::areIn(download.body) || identity.userAgent.startsWith(QLatin1String("Happ/"), Qt::CaseInsensitive)) return;
+        const auto answer = AskAsOtherApps(url, identity);
+        if (wantsRouting && download.routing.isEmpty()) download.routing = answer.routing;
+        hasAskedOthers = true;
+        othersFailed = answer.hasFailed;
+        twins.learn(answer.configs);
+        words.learn(answer.configs, wantsRouting);
     }
 
     // What came is a placeholder or an error page, so the group keeps its servers.
@@ -224,8 +193,8 @@ namespace Subscription {
         ReadDocument(download.body, {.server = [&](const std::shared_ptr<Configs::Profile> &server) {
                                          ++found;
                                          twins.complete(*server);
-                                         const auto name = server->outbound->name;
-                                         if (seenNames.contains(name)) balanced.remove(name);
+                                         const auto name = OtherWords::keyOf(server->outbound->name);
+                                         if (seenNames.contains(name)) words.forget(name);
                                          seenNames.insert(name);
                                          if (passes(*server, verdicts.isEmpty() ? QByteArray() : ContentOf(*server))) ++accepted;
                                      },
@@ -287,6 +256,7 @@ namespace Subscription {
 
     // With "clear before an update" on, deletes the old servers first.
     bool GroupRefresh::makeRoom() {
+        Configs::dataManager->profilesRepo->DeleteUnlisted(group->id);
         const bool clear = Configs::Settings().sub_clear;
         if (clear) {
             LogForUser(QObject::tr("Clearing profiles..."));
@@ -332,7 +302,11 @@ namespace Subscription {
         LogForUser(QStringLiteral(">>>>>>>> ") + QObject::tr("Processing subscription data..."));
         ReadDocument(std::move(download.body), {.server = [&](ServerPtr server) {
                                                     twins.complete(*server);
-                                                    if (ServerTwins::mayStandForMany(*server)) server = balanced.value(server->outbound->name, server);
+                                                    if (hasAskedOthers) {
+                                                        const auto chosen = words.choose(server);
+                                                        if (chosen == server || passes(*chosen, {})) server = chosen;
+                                                        else words.refuse(server);
+                                                    }
                                                     const auto content = byCountry || !saved.isEmpty() ? ContentOf(*server) : QByteArray();
                                                     if (byCountry) contents << content;
                                                     if (passes(*server, content)) intake.add(server, content);
@@ -342,9 +316,10 @@ namespace Subscription {
         intake.store();
         LogForUser(QStringLiteral(">>>>>>>> ") + QObject::tr("Process complete, applying..."));
 
-        const auto stored = intake.ids().size();
-        outcome.report.setImported(static_cast<int>(stored));
-        if (stored == 0) { // the document has servers, so it is the database; the old ones must not go now
+        auto plan = diff.changes(intake.servers());
+        const bool isStored = intake.count() > 0 && intake.storeNew(plan.order);
+        outcome.report.setImported(isStored ? static_cast<int>(intake.count()) : 0);
+        if (!isStored) { // the document has servers, so it is the database; the old ones must not go now
             outcome.failure = Failure::Database;
             outcome.error = QStringLiteral("The profiles could not be saved to the database.");
             return false;
@@ -352,25 +327,33 @@ namespace Subscription {
         // What the subscription has no more would only pile up.
         verdicts.removeIf([&contents](const QHash<QByteArray, QString>::iterator it) { return !contents.contains(it.key()); });
 
-        applyChanges(diff.changes(intake.servers()));
+        applyChanges(plan, intake);
         if (filteredOut > 0) changes += QLatin1Char('\n') + QObject::tr("Filtered out %1 profiles.").arg(filteredOut);
         return true;
     }
 
-    void GroupRefresh::applyChanges(const GroupChanges &plan) {
-        applyUpdates(plan.updates);
+    void GroupRefresh::applyChanges(const GroupChanges &plan, const ServerIntake &intake) {
+        applyUpdates(plan.updates, intake);
 
         QList<int> obsolete;
         for (const int id : plan.obsolete) {
             if (working.contains(id)) kept << id;
             else obsolete << id;
         }
+        // First the list and then the rows. Deleting may take a while, as it ends the connection through one of them, and the program may
+        // be closed in the middle of it: whoever looks at the list meanwhile sees the servers of the subscription, each of them once.
+        auto leaving = obsolete;
+        if (!Configs::Settings().allow_stopping_active_profile) leaving.removeAll(Engine::Lifecycle::ResumeTargetId());
+        exchange(leaving, plan.order);
         const auto removal = cleanup->remove(obsolete);
+        if (std::ranges::any_of(removal.spared, [this](int id) { return !group->HasProfile(id); })) { // connected to in between
+            group->AddProfileBatch(removal.spared);
+            Configs::dataManager->groupsRepo->Save(group);
+        }
         const QSet<int> deleted(removal.deleted.begin(), removal.deleted.end());
         const QSet<int> spared(removal.spared.begin(), removal.spared.end());
         const auto stillWorking = kept;
         kept += spared;
-        keepPlaces(plan.order);
 
         outcome.added = static_cast<int>(plan.added.size());
         outcome.updated = static_cast<int>(plan.updates.size());
@@ -398,13 +381,12 @@ namespace Subscription {
     }
 
     // The new settings go into the old rows, so that whatever refers to a server by its number still finds it.
-    void GroupRefresh::applyUpdates(const QList<ServerUpdate> &updates) {
+    void GroupRefresh::applyUpdates(const QList<ServerUpdate> &updates, const ServerIntake &intake) {
         const auto &profiles = Configs::dataManager->profilesRepo;
         for (const auto &update : updates) {
             replaced << update.savedId;
-            carriers << update.arrivedId;
             const auto server = profiles->GetProfile(update.savedId);
-            const auto carrier = profiles->GetProfile(update.arrivedId);
+            const auto carrier = intake.waiting(update.arrivedId);
             if (server == nullptr || carrier == nullptr) continue;
             server->outbound = carrier->outbound;
             server->outbound->profile_id = server->id; // the user's own login of a VPN is found by this number
@@ -421,15 +403,19 @@ namespace Subscription {
     }
 
     // The subscription's order becomes the group's own. What did not come with it stays about where it was.
-    void GroupRefresh::keepPlaces(QList<int> order) const {
+    void GroupRefresh::exchange(const QList<int> &leaving, QList<int> order) const {
+        const QSet<int> old(before.begin(), before.end());
+        auto joining = order;
+        joining.removeIf([&old](int id) { return old.contains(id); });
+
         const auto members = group->Profiles();
         const QSet<int> present(members.begin(), members.end());
         const QSet<int> placed(order.begin(), order.end());
         for (qsizetype place = 0; place < before.size(); ++place) {
             const int id = before[place];
-            if (present.contains(id) && !placed.contains(id)) order.insert(std::min(place, order.size()), id);
+            if (present.contains(id) && !placed.contains(id) && !leaving.contains(id)) order.insert(std::min(place, order.size()), id);
         }
-        group->Arrange(order);
+        group->Exchange(leaving, joining, order);
         Configs::dataManager->groupsRepo->Save(group);
     }
 
@@ -441,7 +427,7 @@ namespace Subscription {
 
         kept += cleanup->spared();
         outcome.kept = static_cast<int>(kept.size());
-        outcome.removed = static_cast<int>(std::ranges::count_if(cleanup->deleted(), [this](int id) { return !carriers.contains(id); }));
+        outcome.removed = static_cast<int>(cleanup->deleted().size());
         if (cleanup->failed()) {
             outcome.failure = Failure::Database;
             outcome.error = QStringLiteral("Some profiles could not be deleted from the database.");
@@ -451,6 +437,19 @@ namespace Subscription {
         // Only now: an update that was interrupted has to be repeated.
         group->sub_last_update = QDateTime::currentSecsSinceEpoch();
         Configs::dataManager->groupsRepo->Save(group);
+        noteWords();
+    }
+
+    void GroupRefresh::noteWords() {
+        if (hasAskedOthers && othersFailed && words.spares().isEmpty()) return;
+        spareWords.emplace();
+        constexpr qsizetype enough = 2000; // they stay in memory
+        if (words.spares().isEmpty() || words.spares().size() > enough) return;
+        EachServer(cleanup->servers(), [this](const ServerPtr &server) {
+            const auto key = OtherWords::keyOf(server->outbound->name);
+            if (const auto spare = words.spares().value(key)) spareWords->insert(server->id, spare);
+            if (words.changed().contains(key)) onTrial << server->id;
+        });
     }
 
     // ---- What follows ----
@@ -477,7 +476,8 @@ namespace Subscription {
         const auto server = Configs::dataManager->profilesRepo->GetProfile(updatedRunning);
         if (server == nullptr) return;
         const auto label = server->outbound->titleWithType();
-        if (!Configs::Settings().allow_stopping_active_profile) {
+        // One that does not answer is no loss.
+        if (!Configs::Settings().allow_stopping_active_profile && !silent.contains(updatedRunning)) {
             LogForUser(QObject::tr("%1 was changed by the update while running; the change applies on its next start.").arg(label));
             return;
         }
@@ -493,8 +493,8 @@ namespace Subscription {
                             .arg(untested.size())
                             .arg(group->name));
             tests.countries(untested); // and the latencies after it, as fewer servers may be left
-        } else if (options.url_test && tests.latencies) {
-            tests.latencies(cleanup->servers());
+        } else if (tests.latencies && (options.url_test || !onTrial.isEmpty())) {
+            tests.latencies(options.url_test ? cleanup->servers() : onTrial);
         }
     }
 

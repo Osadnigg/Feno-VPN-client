@@ -117,16 +117,14 @@ namespace Configs {
         return true;
     }
 
-    bool ProfilesRepo::AddProfileBatch(const QList<std::shared_ptr<Profile>> &profiles, int gid) {
-        gid = groupOrCurrent(gid);
+    std::optional<QList<int>> ProfilesRepo::insert(const QList<std::shared_ptr<Profile>> &profiles, int gid) {
         Profiles added;
         for (const auto &profile : profiles)
             if (profile && profile->id < 0) added << profile;
-        const auto group = dataManager->groupsRepo->GetGroup(gid);
-        if (group == nullptr) return false;
-        if (added.isEmpty()) return true;
+        if (dataManager->groupsRepo->GetGroup(gid) == nullptr) return {};
+        if (added.isEmpty()) return QList<int>();
         const auto first = TakeIds(db, "profile_last_id", static_cast<int>(added.size()));
-        if (!first) return false;
+        if (!first) return {};
 
         QList<int> ids;
         for (const auto &profile : added) {
@@ -142,15 +140,39 @@ namespace Configs {
         });
         if (!written) {
             for (const auto &profile : added) setNumber(*profile, -1);
-            return false;
+            return {};
         }
         for (const auto &profile : added) live.add(profile->id, profile);
         ++revision;
-        locker.unlock();
+        return ids;
+    }
 
-        group->AddProfileBatch(ids);
+    bool ProfilesRepo::AddProfileBatch(const QList<std::shared_ptr<Profile>> &profiles, int gid) {
+        gid = groupOrCurrent(gid);
+        const auto ids = insert(profiles, gid);
+        const auto group = dataManager->groupsRepo->GetGroup(gid);
+        if (!ids || group == nullptr) return false;
+        if (ids->isEmpty()) return true;
+        group->AddProfileBatch(*ids);
         dataManager->groupsRepo->Save(group);
         return true;
+    }
+
+    bool ProfilesRepo::AddUnlisted(const QList<std::shared_ptr<Profile>> &profiles, int gid) { return insert(profiles, gid).has_value(); }
+
+    void ProfilesRepo::DeleteUnlisted(int gid) {
+        const auto group = dataManager->groupsRepo->GetGroup(gid);
+        if (group == nullptr) return;
+        // One that is being added right now gets its place in a moment.
+        const auto rows = db.query("SELECT id FROM profiles WHERE gid = ? AND max(created_at, updated_at) < strftime('%s', 'now') - 60", gid);
+        if (!rows) return;
+        auto lost = idsFrom(*rows);
+        const auto members = group->Profiles();
+        const QSet<int> listed(members.begin(), members.end());
+        lost.removeIf([&listed](int id) { return listed.contains(id); });
+        if (lost.isEmpty()) return;
+        LOG_INFO(QStringLiteral("Deleting %1 profiles that group %2 does not list").arg(lost.size()).arg(gid));
+        BatchDeleteProfiles(lost, false, false);
     }
 
     std::shared_ptr<Profile> ProfilesRepo::GetProfile(int id) const {

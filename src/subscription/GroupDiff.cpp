@@ -25,7 +25,7 @@ namespace Subscription {
                 if (const auto property = propertyOfSaved(server); !property.isEmpty()) waiting.add(property, server.id);
             }
             for (const auto &server : arrived) {
-                if (server.id < 0 || server.same || updates.contains(server.id)) continue;
+                if (server.id == -1 || server.same || updates.contains(server.id)) continue;
                 const auto property = propertyOfArrived(server);
                 if (property.isEmpty()) continue;
                 if (const auto id = waiting.next(property)) {
@@ -46,7 +46,7 @@ namespace Subscription {
             result.deleted << server.label;
         }
         for (const auto &server : arrived) {
-            if (server.id < 0) continue;
+            if (server.id == -1) continue;
             const auto update = updates.constFind(server.id);
             if (server.same || update == updates.constEnd()) {
                 result.order << server.id;
@@ -55,7 +55,6 @@ namespace Subscription {
                 result.order << update->savedId;
                 result.updates << *update;
                 result.updated << server.label;
-                result.obsolete << server.id;
             }
         }
         return result;

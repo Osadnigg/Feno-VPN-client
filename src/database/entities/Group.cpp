@@ -150,9 +150,12 @@ namespace Configs {
         return dropped;
     }
 
-    void Group::Arrange(const QList<int> &order) {
+    void Group::Exchange(const QList<int> &leaving, const QList<int> &joining, const QList<int> &order) {
+        const auto gone = setOf(leaving);
         const QMutexLocker locker(&mutex);
-        profiles = arrangedBy(order, profiles);
+        auto members = profiles + joining;
+        members.removeIf([&gone](int profile) { return gone.contains(profile); });
+        profiles = arrangedBy(order, members);
         custom_order = profiles;
         pinned = onlyMembers(pinned, profiles);
     }

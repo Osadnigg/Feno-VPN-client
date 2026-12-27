@@ -8,6 +8,7 @@
 #include "include/subscription/GroupDiff.h"
 #include "include/subscription/ImportReport.h"
 #include "include/subscription/JobQueue.h"
+#include "include/subscription/OtherWords.h"
 #include "include/subscription/Placeholder.h"
 #include "include/subscription/ServerNotes.h"
 #include "include/subscription/reading/AmneziaExport.h"
@@ -38,15 +39,15 @@ namespace {
         return {id, content, identity, name, name};
     }
 
-    // Arrivals as the group updater hands them over: a known one keeps its row, the others get new rows from 100 on.
+    // Arrivals as the group updater hands them over: a known one keeps its row, the others have only numbers from -100 on.
     GroupChanges update(const QList<SavedServer> &group, const QList<SavedServer> &document) {
         GroupDiff diff(group);
         QList<ArrivedServer> arrived;
-        int nextRow = 100;
+        int nextNumber = -100;
         for (const auto &server : document) {
             const bool known = diff.had(server.content);
             const auto row = diff.arrive(server.content);
-            arrived << ArrivedServer{row ? *row : nextRow++, row.has_value(), known && !row, server.identity, server.label, server.name};
+            arrived << ArrivedServer{row ? *row : nextNumber--, row.has_value(), known && !row, server.identity, server.label, server.name};
         }
         return diff.changes(arrived);
     }
@@ -110,13 +111,13 @@ private slots:
         QVERIFY(!changes.updates[0].byName);
         QCOMPARE(changes.updates[1].savedId, 2);
         QVERIFY(changes.updates[1].byName);
-        QCOMPARE(changes.obsolete, (QList{100, 101}));
-        QVERIFY(changes.added.isEmpty() && changes.deleted.isEmpty());
+        // The arrivals only bring their settings: they get no rows of their own that would have to go again.
+        QVERIFY(changes.obsolete.isEmpty() && changes.added.isEmpty() && changes.deleted.isEmpty());
     }
 
     void goneAndNewServers() {
         const auto changes = update({saved(1, "a", "ia", "A"), saved(2, "b", "ib", "B")}, {saved(0, "a", "ia", "A"), saved(0, "c", "ic", "C")});
-        QCOMPARE(changes.order, (QList{1, 100}));
+        QCOMPARE(changes.order, (QList{1, -100}));
         QCOMPARE(changes.obsolete, QList{2});
         QCOMPARE(changes.added, QStringList{"C"});
         QCOMPARE(changes.deleted, QStringList{"B"});
@@ -126,10 +127,25 @@ private slots:
         // Two equal servers were saved; three arrive. The third is new and takes nobody's row.
         const auto a = saved(1, "a", "ia", "A");
         const auto changes = update({a, saved(2, "a", "ia", "A")}, {a, a, a});
-        QCOMPARE(changes.order, (QList{1, 2, 100}));
+        QCOMPARE(changes.order, (QList{1, 2, -100}));
         QVERIFY(changes.obsolete.isEmpty() && changes.updates.isEmpty());
         // One arrives instead: the other goes.
         QCOMPARE(update({a, saved(2, "a", "ia", "A")}, {a}).obsolete, QList{2});
+    }
+
+    // --- The words of a server ---
+
+    void otherWords() {
+        // A server that nobody has tried yet is the link, unless it chooses from many by itself.
+        QVERIFY(!TakesOtherWords(false, std::nullopt));
+        QVERIFY(TakesOtherWords(true, std::nullopt));
+        // One that answers keeps what it has, one that does not gets the others.
+        const KnownWords link{}, silentLink{.isSilent = true}, other{.isOther = true}, silentOther{.isOther = true, .isSilent = true};
+        QVERIFY(!TakesOtherWords(false, link));
+        QVERIFY(TakesOtherWords(false, silentLink));
+        QVERIFY(TakesOtherWords(false, other));
+        QVERIFY(!TakesOtherWords(false, silentOther));
+        QVERIFY(!TakesOtherWords(true, silentOther));
     }
 
     // --- Reading text ---

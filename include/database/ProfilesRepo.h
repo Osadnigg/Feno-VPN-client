@@ -57,6 +57,10 @@ namespace Configs {
         // written. The second one skips those that were added before.
         bool AddProfile(const std::shared_ptr<Profile> &profile, int gid = -1);
         bool AddProfileBatch(const QList<std::shared_ptr<Profile>> &profiles, int gid = -1);
+        // Only writes them: they are not on the list of the group until somebody puts them there.
+        bool AddUnlisted(const QList<std::shared_ptr<Profile>> &profiles, int gid);
+        // Deletes what an update that was cut short has left of the group without a place on its list.
+        void DeleteUnlisted(int gid);
 
         std::shared_ptr<Profile> GetProfile(int id) const;
         std::shared_ptr<Profile> GetProfileByName(const QString &name) const;
@@ -92,6 +96,8 @@ namespace Configs {
         quint64 Revision() const { return revision.load(); }
 
     private:
+        // The numbers of those that are new and written now; nothing after a failure.
+        std::optional<QList<int>> insert(const QList<std::shared_ptr<Profile>> &profiles, int gid);
         Database &db;
         mutable QMutex mutex;
         mutable LiveObjects<Profile> live;

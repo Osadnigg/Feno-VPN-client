@@ -8,7 +8,9 @@
 #include "include/database/GroupsRepo.h"
 #include "include/database/ProfilesRepo.h"
 #include "include/engine/EngineEvents.h"
+#include "include/engine/Lifecycle.h"
 #include "include/schedule/JobClock.h"
+#include "include/session/Running.h"
 #include "include/subscription/DocumentImport.h"
 #include "include/subscription/ProviderRouting.h"
 #include "include/subscription/ServerIntake.h"
@@ -53,14 +55,20 @@ namespace Subscription {
 
     // ---- Updates ----
 
-    void GroupUpdater::queueUpdate(int gid, Surface surface, const Finish &finish, bool ofAll) {
+    void GroupUpdater::queueUpdate(int gid, Surface surface, const Finish &finish, bool ofAll, const QSet<int> &silent) {
         waiters.insert(gid, {});
         if (ofAll) ++leftOfAll;
         // This stays if the update throws something.
         const auto outcome = std::make_shared<UpdateOutcome>(UpdateOutcome::failed(gid, UpdateOutcome::Failure::Internal, QStringLiteral("The update failed unexpectedly.")));
         const auto update = [=, this] {
             emit refreshStateChanged(gid);
-            *outcome = GroupRefresh(gid, surface, testsFor(gid, surface != Surface::Log)).run();
+            GroupRefresh refresh(gid, surface, testsFor(gid, surface != Surface::Log), silent);
+            *outcome = refresh.run();
+            if (outcome->ok()) {
+                if (const auto &words = refresh.spares()) spares.insert(gid, *words);
+                else spares.remove(gid);
+                for (const int id : refresh.changedWords()) onTrial << id;
+            }
             emit asyncUpdateCallback(gid);
         };
         const auto end = [=, this] {
@@ -148,7 +156,107 @@ namespace Subscription {
         const auto test = urlTester;
         locker.unlock();
         const auto servers = GroupCleanup(group).servers();
-        if (test && !servers.isEmpty()) test(servers, false, [] {});
+        if (test && !servers.isEmpty()) test(servers, false, [this, servers] { Tested(servers); });
+    }
+
+    // ---- Servers that do not answer ----
+
+    namespace {
+        // Gives a server these words; `words` holds then those that it had.
+        bool exchangeWords(int id, const ServerPtr &words) {
+            const auto &profiles = Configs::dataManager->profilesRepo;
+            const auto server = profiles->GetProfile(id);
+            if (server == nullptr || words == nullptr) return false;
+            std::swap(server->outbound, words->outbound);
+            std::swap(server->type, words->type);
+            server->outbound->profile_id = id;
+            server->name = server->outbound->name;
+            return profiles->Save(server);
+        }
+
+        void tellOfWords(int gid, const QList<int> &servers) {
+            Engine::EngineEvents::SubscriptionGroupChanged(gid, servers);
+            Engine::EngineEvents::SubscriptionFinished(-1, true);
+        }
+
+        QHash<int, QList<int>> byGroup(const QList<int> &servers) {
+            QHash<int, QList<int>> groups;
+            for (const auto &brief : Configs::dataManager->profilesRepo->GetProfileBriefs(servers)) groups[brief.gid] << brief.id;
+            return groups;
+        }
+    }
+
+    // The servers among these that do not answer. One that was on trial gets back what it had.
+    QList<int> GroupUpdater::endTrials(const QList<int> &servers) {
+        QList<int> silent;
+        QHash<int, QList<int>> returned;
+        for (const auto &brief : Configs::dataManager->profilesRepo->GetProfileBriefs(servers)) {
+            const bool wasOnTrial = onTrial.remove(brief.id);
+            if (!Configs::Profile::IsUnavailable(brief.latency)) continue;
+            silent << brief.id;
+            if (!wasOnTrial) continue;
+            triedWords[brief.id] = QDateTime::currentSecsSinceEpoch();
+            // The connection has begun with these words. They do as little as the others.
+            if (Session::RunningUses(brief.id)) continue;
+            if (exchangeWords(brief.id, spares.value(brief.gid).value(brief.id))) returned[brief.gid] << brief.id;
+        }
+        for (const auto &[gid, ids] : returned.asKeyValueRange()) tellOfWords(gid, ids);
+        return silent;
+    }
+
+    // True: servers have got other words, and are being tested now. After that comes `afterTest`.
+    bool GroupUpdater::tryOtherWords(int gid, const QList<int> &silent, const Finish &afterTest) {
+        constexpr qint64 pause = 3600;
+        const auto group = activeGroup(gid);
+        if (group == nullptr || group->url.isEmpty()) return false;
+        const auto now = QDateTime::currentSecsSinceEpoch();
+        auto waiting = silent;
+        waiting.removeIf([&](int id) { return now - triedWords.value(id, 0) < pause; });
+        if (waiting.isEmpty()) return false;
+        for (const int id : waiting) triedWords[id] = now;
+
+        if (!spares.contains(gid)) { // no update since the program has started, or the provider has not told them then
+            const QMutexLocker locker(&mutex);
+            if (!isQueued(gid)) queueUpdate(gid, Surface::Log, {}, false, QSet<int>(waiting.begin(), waiting.end()));
+            return false;
+        }
+        const auto words = spares.value(gid);
+        QList<int> changed;
+        for (const int id : waiting) {
+            if (!exchangeWords(id, words.value(id))) continue;
+            changed << id;
+            onTrial << id;
+        }
+        if (changed.isEmpty()) return false;
+        LogForUser(QObject::tr("Серверов без ответа: %1. Пробуем настройки, которые провайдер %2 даёт другим приложениям.").arg(changed.size()).arg(group->name));
+
+        const int running = Engine::Lifecycle::ResumeTargetId();
+        const bool isRunning = changed.contains(running) && Session::RunningUses(running);
+        if (isRunning) Engine::Lifecycle::StopRunningProfile(false, true, false, false);
+        tellOfWords(gid, changed);
+        if (isRunning) Engine::EngineEvents::SubscriptionReplacedRunning(running); // it did not answer, so nothing is lost
+        QMutexLocker locker(&mutex);
+        const auto test = urlTester;
+        locker.unlock();
+        if (!test) return false;
+        test(changed, false, afterTest);
+        return true;
+    }
+
+    void GroupUpdater::Tested(const QList<int> &servers) {
+        jobs.add({[=, this] {
+            for (const auto &[gid, silent] : byGroup(endTrials(servers)).asKeyValueRange()) {
+                tryOtherWords(gid, silent, [this, ids = silent] { Tested(ids); });
+            }
+        }});
+    }
+
+    void GroupUpdater::Silent(int server) {
+        QMutexLocker locker(&mutex);
+        const auto test = urlTester;
+        locker.unlock();
+        // It tells a server that does not answer from a computer without internet.
+        if (test && server >= 0) test({server}, false, [this, server] { Tested({server}); });
     }
 
     // ---- Tests after an update ----
@@ -165,7 +273,7 @@ namespace Subscription {
         if (urlTester) {
             tests.latencies = [=, this, test = urlTester](const QList<int> &servers) {
                 const auto since = QDateTime::currentSecsSinceEpoch();
-                test(servers, interactive, [=, this] { jobs.add({[=, this] { afterUrlTest(gid, since); }}); });
+                test(servers, interactive, [=, this] { jobs.add({[=, this] { afterUrlTest(gid, since, servers); }}); });
             };
         }
         return tests;
@@ -190,9 +298,11 @@ namespace Subscription {
         if (const auto test = testsFor(gid, interactive).latencies) test(cleanup.servers());
     }
 
-    void GroupUpdater::afterUrlTest(int gid, qint64 testedSince) {
+    void GroupUpdater::afterUrlTest(int gid, qint64 testedSince, const QList<int> &servers) {
         const auto group = activeGroup(gid);
         if (group == nullptr) return;
+        // Whether a server is gone is known only after it has not answered in other words either.
+        if (tryOtherWords(gid, endTrials(servers), [=, this] { jobs.add({[=, this] { afterUrlTest(gid, testedSince, servers); }}); })) return;
         const auto options = group->sub_options;
         if (!options.url_test || (!options.remove_unavailable && !options.sort_by_latency)) return;
 

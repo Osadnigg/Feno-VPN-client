@@ -4,6 +4,7 @@
 #include "include/subscription/Download.h"
 #include "include/subscription/GroupCleanup.h"
 #include "include/subscription/GroupDiff.h"
+#include "include/subscription/OtherWords.h"
 #include "include/subscription/Outcome.h"
 #include "include/subscription/ServerTwins.h"
 
@@ -12,6 +13,8 @@
 #include <optional>
 
 namespace Subscription {
+    class ServerIntake;
+
     // Who gets to see what an update did, besides the log.
     enum class Surface {
         Log,    // nobody: it runs by itself
@@ -31,9 +34,15 @@ namespace Subscription {
             StartTest latencies;
         };
 
-        GroupRefresh(int gid, Surface surface, Tests tests);
+        // silent: servers that do not answer, besides those that a test has found.
+        GroupRefresh(int gid, Surface surface, Tests tests, QSet<int> silent = {});
 
         UpdateOutcome run();
+
+        // After an update that went well, the words of the provider that its servers have not got, and the servers that have others now.
+        // Without a value: the provider has not told them this time.
+        [[nodiscard]] const std::optional<QHash<int, ServerPtr>> &spares() const { return spareWords; }
+        [[nodiscard]] const QList<int> &changedWords() const { return onTrial; }
 
     private:
         // The steps in their order. False: this was the last one, and `outcome` says why.
@@ -46,6 +55,8 @@ namespace Subscription {
         void startTests() const;
         void nameGroup() const;
         void takeRouting();
+        void askOthers();
+        void noteWords();
 
         void refusedByDevice();
         void notLoaded();
@@ -55,9 +66,9 @@ namespace Subscription {
 
         [[nodiscard]] bool passes(Configs::Profile &server, const QByteArray &content) const;
         void readSaved();
-        void applyUpdates(const QList<ServerUpdate> &updates);
-        void applyChanges(const GroupChanges &changes);
-        void keepPlaces(QList<int> order) const;
+        void applyUpdates(const QList<ServerUpdate> &updates, const ServerIntake &intake);
+        void applyChanges(const GroupChanges &changes, const ServerIntake &intake);
+        void exchange(const QList<int> &leaving, QList<int> order) const;
         void reconnectUpdated() const;
 
         std::shared_ptr<Configs::Group> group;
@@ -68,8 +79,13 @@ namespace Subscription {
         QString url;
         RequestIdentity identity;
         Download download;
-        QHash<QString, ServerPtr> balanced;
+        QSet<int> silent;
         ServerTwins twins;
+        OtherWords words;
+        bool hasAskedOthers = false;
+        bool othersFailed = false;
+        std::optional<QHash<int, ServerPtr>> spareWords;
+        QList<int> onTrial;
         bool wantsRouting = false;
         bool nameless = false; // the user has not given the group a name
 
@@ -84,7 +100,6 @@ namespace Subscription {
         bool cleared = false;     // there was nothing left to compare
 
         QList<int> replaced;  // servers with new settings in the old row
-        QSet<int> carriers;   // rows that only brought these settings
         QSet<int> kept;
         QList<int> untested;
         int updatedRunning = -1;

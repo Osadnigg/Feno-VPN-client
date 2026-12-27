@@ -46,6 +46,11 @@ namespace Subscription {
         // Starts the updates that are due. startup: the program has just started, and some subscriptions want more then.
         // This and the next one are for the interface thread.
         void CheckAutoUpdate(bool startup = false);
+        // These servers have been tested. One that does not answer gets the other words of its provider and is tested again; if that does not
+        // help, it gets its own back. Not more often than once an hour.
+        void Tested(const QList<int> &servers);
+        // The same for a server whose connection does not answer.
+        void Silent(int server);
         // When the next one is due, in Unix seconds; -1 for never.
         [[nodiscard]] qint64 NextAutoUpdate() const;
 
@@ -68,13 +73,15 @@ namespace Subscription {
     private:
         // These two need the lock.
         [[nodiscard]] bool isQueued(int gid) const { return waiters.contains(gid); }
-        void queueUpdate(int gid, Surface surface, const Finish &finish, bool ofAll = false);
+        void queueUpdate(int gid, Surface surface, const Finish &finish, bool ofAll = false, const QSet<int> &silent = {});
 
         void queueImport(int gid, const std::function<UpdateOutcome()> &work, const OutcomeFinish &done);
         GroupRefresh::Tests testsFor(int gid, bool interactive);
         void afterCountryTest(int gid, bool interactive);
-        void afterUrlTest(int gid, qint64 testedSince);
+        void afterUrlTest(int gid, qint64 testedSince, const QList<int> &servers);
         void testSaved(int gid);
+        QList<int> endTrials(const QList<int> &servers);
+        bool tryOtherWords(int gid, const QList<int> &silent, const Finish &afterTest);
         [[nodiscard]] qint64 nextRunOf(const Configs::Group &group, const AutoUpdatePlan &plan) const;
 
         JobQueue jobs;
@@ -85,6 +92,11 @@ namespace Subscription {
         int leftOfAll = 0; // updates that RefreshAll has started
         Tester urlTester;
         Tester countryTester;
+
+        // Only for jobs of the queue, so they need no lock. The words that servers of a group have not got, as its last update has brought them.
+        QHash<int, QHash<int, ServerPtr>> spares;
+        QHash<int, qint64> triedWords; // when a server has got others because it did not answer
+        QSet<int> onTrial;             // the servers that have them until a test says whether they help
 
         // When updates were last tried. Not saved, so that after a restart a failing subscription is tried once more.
         QHash<int, qint64> attempts;

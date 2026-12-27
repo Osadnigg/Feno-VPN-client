@@ -5,7 +5,6 @@
 #include "include/configs/outbounds/xrayVless.h"
 #include "include/configs/parts/TlsChecks.h"
 #include "include/database/entities/Profile.h"
-#include "include/subscription/DocumentReader.h"
 
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -42,25 +41,6 @@ namespace Subscription {
             if (tls == nullptr || !tls->enabled || tls->isReality() || tls->insecure || tls->isPinned()) return nullptr;
             return tls;
         }
-    }
-
-    bool ServerTwins::mayComplete(const QByteArray &document) {
-        bool found = false;
-        ReadDocument(document, {.server = [&found](const std::shared_ptr<Configs::Profile> &server) {
-                         found = found || openTls(*server) != nullptr || openSingTls(*server) != nullptr;
-                     }});
-        return found;
-    }
-
-    bool ServerTwins::mayStandForMany(const Configs::Profile &server) {
-        return server.XrayVLESS() != nullptr || server.VLESS() != nullptr;
-    }
-
-    bool ServerTwins::mayStandForMany(const QByteArray &document) {
-        if (!QJsonDocument::fromJson(document).isNull()) return false; // these are the configurations
-        bool found = false;
-        ReadDocument(document, {.server = [&found](const std::shared_ptr<Configs::Profile> &server) { found = found || mayStandForMany(*server); }});
-        return found;
     }
 
     void ServerTwins::add(const QString &key, const Twin &twin) {

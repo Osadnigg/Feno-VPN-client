@@ -8,6 +8,8 @@
 #include <QCryptographicHash>
 #include <QJsonDocument>
 
+#include <algorithm>
+
 namespace Subscription {
     namespace {
         QByteArray digestOf(const QJsonObject &settings, const QByteArray &before = {}) {
@@ -31,6 +33,10 @@ namespace Subscription {
                 return;
             }
             if (!entry.repeated) entry.identity = IdentityOf(*server);
+            entry.id = -2 - static_cast<int>(held.size());
+            held.insert(entry.id, server);
+            arrived << entry;
+            return;
         }
         places << arrived.size();
         arrived << entry;
@@ -53,11 +59,27 @@ namespace Subscription {
         places.clear();
     }
 
+    bool ServerIntake::storeNew(QList<int> &order) {
+        QList<std::shared_ptr<Configs::Profile>> fresh;
+        for (const int id : order) {
+            if (const auto server = waiting(id)) fresh << server;
+        }
+        if (!fresh.isEmpty() && !Configs::dataManager->profilesRepo->AddUnlisted(fresh, gid)) return false;
+        for (int &id : order) {
+            if (const auto server = waiting(id)) id = server->id;
+        }
+        return true;
+    }
+
     void ServerIntake::finish() {
         store();
         // At once rather than in the background: the list is about to be drawn.
         const auto &groups = Configs::dataManager->groupsRepo;
         if (const auto group = groups->GetGroup(target); group != nullptr && group->Reposition(added)) groups->Save(group);
+    }
+
+    qsizetype ServerIntake::count() const {
+        return std::ranges::count_if(arrived, [](const ArrivedServer &server) { return server.id != -1; });
     }
 
     QList<int> ServerIntake::ids() const {
