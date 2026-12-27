@@ -7,7 +7,7 @@
 The phone is the one that adb sees. This computer plays the provider and the VPN server: every connection that comes out
 of the server is written down, so a request that is answered but not written down went past the VPN.
 """
-import argparse, atexit, base64, glob, hashlib, http.server, json, os, re, select, socket, socketserver, struct, subprocess, sys, tempfile, threading, time, traceback, uuid
+import argparse, atexit, base64, glob, hashlib, http.server, json, os, re, select, socket, socketserver, struct, subprocess, sys, tempfile, threading, time, traceback, urllib.parse, uuid
 
 APP = "io.github.fenixosa67.feno"
 PROBE = "io.github.fenixosa67.probe"
@@ -238,11 +238,16 @@ def real_servers(host, folder, sing_box, xray, exit_port):
             "listen": "0.0.0.0", "port": 9008, "protocol": "vless", "settings": {"clients": [{"id": UUID, "flow": "xtls-rprx-vision"}], "decryption": "none"},
             "streamSettings": {"network": "raw", "security": "reality", "realitySettings": {
                 "dest": site + ":443", "serverNames": [site], "privateKey": private, "shortIds": ["ab12"], "minClientVer": "26.0.0"}}})
+        config["inbounds"].append({
+            "listen": "0.0.0.0", "port": 9009, "protocol": "vless", "settings": {"clients": [{"id": UUID}], "decryption": "none"},
+            "streamSettings": {"network": "grpc", "grpcSettings": {"serviceName": "way"}, "security": "reality", "realitySettings": {
+                "dest": site + ":443", "serverNames": [site], "privateKey": private, "shortIds": ["ab12"], "minClientVer": "26.0.0"}}})
         json.dump(config, open(f"{folder}/xray.json", "w"))
         serve(xray, "xray")
         at = next(i for i, link in enumerate(links) if link.endswith("Германия Reality"))
         links[at] = f"vless://{UUID}@{host}:9008?type=tcp&security=reality&pbk={public}&fp=chrome&sni={site}&sid=ab12&flow=xtls-rprx-vision#🇩🇪 Германия Reality"
         links.append(f"vless://{UUID}@{host}:9007?type=xhttp&security=reality&pbk={public}&fp=chrome&sni={site}&sid=ab12&path=%2Fx&mode=auto#🇺🇸 США XHTTP")
+        links.append(f"vless://{UUID}@{host}:9009?type=grpc&security=reality&pbk={public}&fp=chrome&sni={site}&sid=ab12&serviceName=way#🇦🇹 Австрия gRPC")
     return links
 
 
@@ -509,7 +514,8 @@ class Checks:
 
     # What stands below the name of each server that real_servers() makes.
     WORDS = {"Простой сервер": "SOCKS", "Германия Reality": "VLESS · TCP · REALITY", "Финляндия Trojan": "Trojan · WS · TLS", "Швеция Hysteria": "Hysteria2 · TLS",
-             "Польша TUIC": "TUIC · TLS", "Франция Shadowsocks": "Shadowsocks", "Нидерланды VMess": "VMess · gRPC · TLS", "США XHTTP": "VLESS · XHTTP · REALITY"}
+             "Польша TUIC": "TUIC · TLS", "Франция Shadowsocks": "Shadowsocks", "Нидерланды VMess": "VMess · gRPC · TLS", "США XHTTP": "VLESS · XHTTP · REALITY",
+             "Австрия gRPC": "VLESS · gRPC · REALITY"}
 
     def latency(self):
         """Every kind of server answers, and below its name stands how it works."""
@@ -621,7 +627,8 @@ class Checks:
         for link in self.provider.links[1:]:
             name = "VMess" if link.startswith("vmess") else link.rsplit(" ", 1)[-1]
             full = {"Reality": "Германия Reality", "Trojan": "Финляндия Trojan", "Hysteria": "Швеция Hysteria", "TUIC": "Польша TUIC",
-                    "Shadowsocks": "Франция Shadowsocks", "VMess": "Нидерланды VMess", "XHTTP": "США XHTTP"}[name]
+                    "Shadowsocks": "Франция Shadowsocks", "VMess": "Нидерланды VMess", "XHTTP": "США XHTTP",
+                    "gRPC": "Австрия gRPC"}[name]
             p.shell(f"am force-stop {PROBE}.one")
             p.open()
             self.pick(full)
@@ -696,6 +703,79 @@ class Checks:
             p.tap("Обновить подписку", wait=3)
             self.pick("Простой сервер")
             self.connected()
+
+    def crowd(self):
+        """A list as long as those of real providers: every server that works answers, also one with a name for its address, and beside servers that
+        ask all the others to choose the best of them."""
+        p, host, links = self.phone, self.options.host, self.provider.links
+        vision, grpc = (next((link for link in links if link.endswith(end)), None) for end in ("Германия Reality", "Австрия gRPC"))
+        if not vision or not grpc:
+            return print("    this needs --xray")
+
+        def way(link, tag="proxy"):
+            url = urllib.parse.urlsplit(link)
+            has = dict(urllib.parse.parse_qsl(url.query))
+            user = {"id": url.username, "encryption": "none", **({"flow": has["flow"]} if "flow" in has else {})}
+            return {"tag": tag, "protocol": "vless", "settings": {"vnext": [{"address": url.hostname, "port": url.port, "users": [user]}]}, "streamSettings": {
+                "network": has["type"], "security": "reality", "realitySettings": {"serverName": has["sni"], "publicKey": has["pbk"], "shortId": has["sid"],
+                                                                                  "fingerprint": has["fp"]},
+                **({"grpcSettings": {"serviceName": has["serviceName"]}} if "serviceName" in has else {})}}
+
+        def called(link, name, address=host):
+            return link.split("#")[0].replace(f"@{host}:", f"@{address}:") + "#" + name
+
+        direct = {"tag": "direct", "protocol": "freedom"}
+        plain = [called(vision, f"Обычный {i}") for i in range(1, 31)] + [called(grpc, f"Белый {i}") for i in range(1, 5)]
+        for address in self.options.named:
+            plain += [called(vision, f"Имя {address}", address), called(grpc, f"Имя {address} gRPC", address)]
+        chooser = lambda name, ways: {
+            "remarks": name, "outbounds": ways + [direct],
+            "routing": {"balancers": [{"tag": "best", "selector": ["proxy-"], "fallbackTag": "proxy-0", "strategy": {"type": "leastPing"}}],
+                        "rules": [{"type": "field", "network": "tcp,udp", "balancerTag": "best"}]},
+            "burstObservatory": {"subjectSelector": ["proxy-"], "pingConfig": {
+                "destination": "https://www.gstatic.com/generate_204", "interval": "1m", "timeout": "5s", "sampling": 1}}}
+        dead = called(vision, "").split("#")[0].replace(":9008?", ":9?")
+        self.provider.links = [f"{dead}#Авто 1", f"{dead}#Авто 2"] + plain
+        self.provider.configs = [chooser("Авто 1", [way(plain[i], f"proxy-{i}") for i in range(17)]),
+                                 chooser("Авто 2", [way(plain[i], f"proxy-{i}") for i in range(11, 34)])] + [
+            {"remarks": urllib.parse.urlsplit(link).fragment, "outbounds": [way(link), direct]} for link in plain]
+        try:
+            p.open()
+            self.page("Подключение")
+            self.to_the_top()
+            p.tap("Обновить подписку", wait=5)
+            wrong = set()
+            for turn in range(1, 4):
+                self.to_the_top()
+                started = time.time()
+                p.tap("Проверить задержку", wait=2)
+                p.wait("Проверить задержку", 90)
+                took = time.time() - started
+                time.sleep(2)
+                ms = self.saved("state.json")["ms"]
+                got = {name: next((v for key, v in ms.items() if key.endswith("|" + name)), None) for name in [
+                    urllib.parse.urlsplit(link).fragment for link in self.provider.links]}
+                silent = [name for name, value in got.items() if not value]
+                print(f"    turn {turn}, {took:.0f} s: {len(got) - len(silent)} of {len(got)} have answered, silent: {silent}; the slowest {max((v or 0) for v in got.values())} ms", flush=True)
+                wrong |= set(silent)
+            p.shot("crowd")
+            if wrong:
+                raise Failed(f"no answer from {sorted(wrong)}")
+        finally:
+            self.provider.links, self.provider.configs = links, None
+            p.open()
+            self.to_the_top()
+            p.tap("Обновить подписку", wait=3)
+            self.seek("Простой сервер")
+
+    def saved(self, name):
+        """What Feno has saved. Emulators let the shell read it."""
+        path = f"/data/data/{APP}/files/{name}"
+        for command in (f"su 0 cat {path}", f"su root cat {path}", f"cat {path}"):
+            text = self.phone.shell(command, check=False)
+            if text.startswith("{"):
+                return json.loads(text)
+        raise Failed(f"{name} cannot be read: {text[:200]}")
 
     def answers(self, name, what, seconds=60, says=r", \d+ мс"):
         """Waits until the list has a latency of this server."""
@@ -1273,6 +1353,7 @@ def main():
     options.add_argument("--sing-box")
     options.add_argument("--xray")
     options.add_argument("--host", default="10.0.2.2", help="the address of this computer for the phone; this one is right for an emulator")
+    options.add_argument("--named", nargs="*", default=[], help="names that lead to this computer from the phone")
     options.add_argument("--shots", default="shots")
     options.add_argument("--changes", type=int, default=24, help="how many times the check «switches» changes the server")
     options.add_argument("--slow", type=int, default=1, help="how many times longer to wait, for an emulator of another processor")
@@ -1288,7 +1369,7 @@ def main():
         print(phone.adb("install", "-r", package, timeout=1200).strip().splitlines()[-1], os.path.basename(package), flush=True)
     phone.adb("reverse", "tcp:8000", "tcp:8000")
     checks = Checks(phone, exit_server, provider, options)
-    every = ["start", "latency", "group", "connect", "protocols", "auto", "steady", "switches", "without_vpn", "on_both_lists", "only_selected", "sites", "with_provider",
+    every = ["start", "latency", "group", "connect", "protocols", "auto", "crowd", "steady", "switches", "without_vpn", "on_both_lists", "only_selected", "sites", "with_provider",
              "performance", "network", "killed", "keyboard", "screens", "disconnect", "icon", "update", "replaced"]
     failed = []
     for name in options.scenarios or every:
