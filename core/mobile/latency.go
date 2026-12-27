@@ -153,7 +153,9 @@ func (r *latencyRound) report(e *entry, ms int32, err error) {
 	}
 	r.listener.Measured(e.place, ms)
 	if err != nil && r.note != nil && e.server != nil {
-		go func() { r.note("«" + e.server.Name + "» не отвечает: " + reason(r.platform, e.server, err)) }()
+		go func() {
+			r.note("«" + e.server.Name + "» не отвечает: " + reason(r.platform, e.server, err))
+		}()
 	}
 }
 

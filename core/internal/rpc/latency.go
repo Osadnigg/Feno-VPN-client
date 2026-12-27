@@ -38,6 +38,7 @@ func (c *core) Test(_ context.Context, in *gen.TestReq) (*gen.TestResp, error) {
 	outage, stopWatching := probe.WatchOutage(netmon.Monitor())
 	defer stopWatching()
 	results := probe.BatchURLTest(ctx, env.Box, env.Tags, in.GetUrl(), int(in.GetMaxConcurrency()), milliseconds(in.GetTestTimeoutMs()), env)
+	probe.AskSilentAgain(ctx, env.Box, results, in.GetUrl(), milliseconds(in.GetTestTimeoutMs()))
 
 	answer := &gen.TestResp{}
 	failed := make(map[string]bool)

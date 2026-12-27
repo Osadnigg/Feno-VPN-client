@@ -4,6 +4,7 @@ package probe
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"time"
@@ -65,6 +66,30 @@ func BatchURLTest(ctx context.Context, box Box, tags []string, url string, concu
 	}.start(ctx, box, tags, concurrencyOf(concurrency))
 	URLReporter.drop(results)
 	return results
+}
+
+// fewSilent is how many silent exits are asked again at most.
+const fewSilent = 20
+
+// AskSilentAgain gives a few silent exits among others that answered a second try, now that the others are done: all at once, with balancers
+// that ask dozens of servers each, can be too much for the line or for the provider. When nobody answered, it is the network, and when many did
+// not, the user would only wait longer.
+func AskSilentAgain(ctx context.Context, box Box, results []*URLTestResult, url string, timeout time.Duration) {
+	var tags []string
+	var places []int
+	for i, result := range results {
+		if result.Error != nil && !errors.Is(result.Error, ErrTestAborted) {
+			tags, places = append(tags, result.Tag), append(places, i)
+		}
+	}
+	if len(tags) == 0 || len(tags) == len(results) || len(tags) > fewSilent || ctx.Err() != nil {
+		return
+	}
+	for n, again := range BatchURLTest(ctx, box, tags, url, len(tags), timeout, nil) {
+		if again.Error == nil {
+			results[places[n]] = again
+		}
+	}
 }
 
 type urlTest struct {

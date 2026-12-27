@@ -7,11 +7,13 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/sagernet/sing-box/adapter"
 	M "github.com/sagernet/sing/common/metadata"
 )
 
@@ -101,6 +103,60 @@ func (o *observers) Wake(context.Context, string) bool {
 		o.wake()
 	}
 	return o.found
+}
+
+func TestAskSilentAgain(t *testing.T) {
+	world := newWorld(t, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), noNames)
+	const url = "http://a.fenosa-test.com/"
+	refused := errors.New("refused")
+	for _, test := range []struct {
+		name                 string
+		good, crowded, dead  int
+		wanted, askedAgainOf int
+	}{
+		{"a few", 3, 2, 1, 5, 3}, {"nobody has answered", 0, 2, 1, 0, 0}, {"too many", 1, fewSilent + 1, 0, 1, 0}, {"nobody is silent", 2, 0, 0, 2, 0},
+	} {
+		var isOver atomic.Bool
+		var again atomic.Int32
+		var tags []string
+		var exits []adapter.Outbound
+		add := func(kind string, count int, dial func(context.Context, string, M.Socksaddr) (net.Conn, error)) {
+			for i := range count {
+				tag := kind + strconv.Itoa(i)
+				tags, exits = append(tags, tag), append(exits, &outbound{tag: tag, dial: dial})
+			}
+		}
+		silent := func(works bool) func(context.Context, string, M.Socksaddr) (net.Conn, error) {
+			return func(ctx context.Context, network string, to M.Socksaddr) (net.Conn, error) {
+				if isOver.Load() {
+					again.Add(1)
+					if works {
+						return world.dial(ctx, network, to)
+					}
+				}
+				return nil, refused
+			}
+		}
+		add("good", test.good, world.dial)
+		add("crowded", test.crowded, silent(true))
+		add("dead", test.dead, silent(false))
+		box := newTestBox(exits...)
+		results := BatchURLTest(t.Context(), box, tags, url, 0, time.Second, nil)
+		isOver.Store(true)
+		AskSilentAgain(t.Context(), box, results, url, time.Second)
+		answered := 0
+		for i, result := range results {
+			if result.Tag != tags[i] {
+				t.Errorf("%s: %s in the place of %s", test.name, result.Tag, tags[i])
+			}
+			if result.Error == nil {
+				answered++
+			}
+		}
+		if answered != test.wanted || (again.Load() > 0) != (test.askedAgainOf > 0) || int(again.Load()) < test.askedAgainOf {
+			t.Errorf("%s: %d have answered instead of %d, asked again %d times", test.name, answered, test.wanted, again.Load())
+		}
+	}
 }
 
 // The fallback refuses at once, and the observatory finds a server only a while after it has woken.
