@@ -26,6 +26,9 @@ func TestLinks(t *testing.T) {
 		{"vless://" + id + "@a.example.com:443?type=tcp&security=reality&pbk=" + realityKey + "&fp=chrome&sni=b.com&sid=ab&flow=xtls-rprx-vision#%F0%9F%87%A9%F0%9F%87%AA%20Берлин", "🇩🇪 Берлин", "VLESS", false},
 		{"vless://" + id + "@a.example.com:443?type=ws&security=tls&path=%2Fx&host=h.com#a", "a", "VLESS", false},
 		{"vless://" + id + "@a.example.com:443?type=grpc&security=tls&serviceName=s#a", "a", "VLESS", false},
+		{"vless://" + id + "@a.example.com:443?type=grpc&security=reality&pbk=" + realityKey + "&sni=b.com&serviceName=s&mode=gun&authority=#a", "a", "VLESS", false},
+		{"vless://" + id + "@a.example.com:443?type=grpc&security=reality&pbk=" + realityKey + "&sni=b.com&serviceName=s&mode=multi#a", "a", "VLESS", true},
+		{"vless://" + id + "@a.example.com:443?type=grpc&security=reality&pbk=" + realityKey + "&sni=b.com&serviceName=s&authority=c.com#a", "a", "VLESS", true},
 		{"vless://" + id + "@a.example.com:443?type=httpupgrade&security=tls&path=%2Fx#a", "a", "VLESS", false},
 		{"vless://" + id + "@a.example.com:443?type=xhttp&security=reality&pbk=" + realityKey + "&sni=b.com&path=%2Fx&mode=auto#a", "a", "VLESS", true},
 		{"vless://" + id + "@[2001:db8::1]:443?type=kcp&security=none#v6", "v6", "VLESS", true},
@@ -55,6 +58,18 @@ func TestLinks(t *testing.T) {
 		if problem := checkServer(s); problem != "" {
 			t.Errorf("%s: the core refuses it: %s", c.link, problem)
 		}
+	}
+}
+
+// Computers give these settings to Xray too.
+func TestLinkOfGRPC(t *testing.T) {
+	d := readDocument([]byte("vless://" + id + "@a.example.com:443?type=grpc&security=reality&pbk=" + realityKey + "&sni=b.com&serviceName=s&mode=multi&authority=c.com#a"))
+	var outbounds []object
+	if len(d.Servers) != 1 || json.Unmarshal(d.Servers[0].Xray, &outbounds) != nil {
+		t.Fatalf("%s", mustJSON(d))
+	}
+	if got := string(mustJSON(dig(outbounds[0]["streamSettings"], "grpcSettings"))); got != `{"authority":"c.com","multiMode":true,"serviceName":"s"}` {
+		t.Error(got)
 	}
 }
 

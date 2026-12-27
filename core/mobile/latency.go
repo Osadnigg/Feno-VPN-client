@@ -38,6 +38,8 @@ const (
 	testsAtOnce  = 20
 	groupSize    = 12 // servers that share one box
 	groupsAtOnce = 3  // a silent server holds up its own group alone; each instance of Xray takes memory
+
+	lookups = "UseIP" // how Xray asks the box for the addresses of a server: for all of them, and the box says which come first
 )
 
 // quiet is the phone for a test: it asks for the networks of the phone, but the news about them are for the connection alone.
@@ -104,6 +106,7 @@ func (r *latencyRound) group(first int, servers []*Server) {
 type bench struct {
 	box    *running // nil if it does not start; then no server is usable
 	xray   *xray.Probes
+	names  xray.BoxContext // Xray looks up its servers through the box, as it does for a connection
 	usable []bool
 	asleep map[string]int // the places in xray of those whose observatory sleeps
 }
@@ -117,10 +120,10 @@ func (b *bench) Blind(tag string) bool {
 func (b *bench) Wake(ctx context.Context, tag string) bool { return b.xray.Wake(ctx, b.asleep[tag]) }
 
 func (b *bench) close() {
+	b.xray.Close()
 	if b.box != nil {
 		b.box.close()
 	}
-	b.xray.Close()
 }
 
 // startXray returns the ways into the servers that need Xray. Their observatories sleep.
@@ -142,7 +145,7 @@ func (b *bench) startXray(servers []*Server) []*bridge {
 		}
 	}
 	var problems []error
-	b.xray, problems = xray.StartProbes(configs, nil, true)
+	b.xray, problems = xray.StartProbes(configs, xray.Preparer(nil, lookups, b.names.Get), true)
 	for n, problem := range problems {
 		if problem != nil {
 			ways[places[n]] = nil
@@ -194,6 +197,7 @@ func newBench(platform Platform, servers []*Server, mozilla bool) *bench {
 		return b
 	}
 	b.box = box
+	b.names.Publish(box.ctx)
 	return b
 }
 

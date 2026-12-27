@@ -272,6 +272,9 @@ func streamOf(l *link) stream {
 		pinned:      l.get("pcs"),
 	}
 	s.normalize()
+	if s.network == "grpc" {
+		s.host = l.get("authority", "host")
+	}
 	return s
 }
 
@@ -305,7 +308,7 @@ func (s *stream) normalize() {
 // needsXray tells what only Xray can do.
 func (s *stream) needsXray() bool {
 	return s.network == "xhttp" || s.network == "kcp" || s.pqv != "" || (s.headerHTTP && s.security != "") ||
-		strings.HasPrefix(s.service, "/") && s.network == "grpc" || s.pinned != "" || s.ech != "" && !strings.HasPrefix(s.ech, "AE")
+		s.network == "grpc" && (strings.HasPrefix(s.service, "/") || s.security == "reality" && (s.mode == "multi" || s.host != "")) || s.pinned != "" || s.ech != "" && !strings.HasPrefix(s.ech, "AE")
 }
 
 func (s *stream) check() error {

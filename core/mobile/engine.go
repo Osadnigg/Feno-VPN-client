@@ -218,7 +218,7 @@ func (e *Engine) create(config string, server *Server, way *bridge, idle time.Du
 		if err != nil {
 			return fail(err)
 		}
-		if err := stack.Start(xray.StackOptions{NeedXray: true, Config: xrayText, DNSStrategy: "UseIP"}); err != nil {
+		if err := stack.Start(xray.StackOptions{NeedXray: true, Config: xrayText, DNSStrategy: lookups}); err != nil {
 			return fail(E.Cause(err, "Xray"))
 		}
 	}

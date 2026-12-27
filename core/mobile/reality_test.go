@@ -99,6 +99,27 @@ func TestRealityNeedsRecentXray(t *testing.T) {
 	}
 }
 
+// Xray looks up its servers by itself, and in a test it has to ask the phone as well: Go does not find the DNS of every network.
+func TestNamesInTheList(t *testing.T) {
+	if err := Setup(t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	vpn := newVPNServer(t)
+	server, err := readLink(strings.Replace(newRealityServer(t, "tcp", vpn.port), "@127.0.0.1:", "@way.test:", 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &testPhone{}
+	p.engine = NewEngine(p)
+	got := &measured{ms: map[int32]int32{}}
+	if err := NewServerTest().Latency(p, string(mustJSON([]*Server{server})), "http://192.0.2.1/generate_204", 12000, false, got); err != nil && err.Error() != "context canceled" {
+		t.Fatal(err)
+	}
+	if _, asked := p.names.Load("way.test"); !asked || got.ms[0] < 1 {
+		t.Errorf("%d ms, the phone was asked: %t", got.ms[0], asked)
+	}
+}
+
 func TestThroughXray(t *testing.T) {
 	const reality = `"tls":{"enabled":true,"server_name":"b.com","utls":{"enabled":true,"fingerprint":"%"},"reality":{"enabled":true,"public_key":"` + realityKey + `","short_id":"ab"}}`
 	outbound := func(rest, fingerprint string) string {
