@@ -314,7 +314,7 @@ object Measure {
                 }
             }
         }
-        Core.background({ mine.latency(Phone, list, Core.TEST_ADDRESS, 5000, Core.mozilla, listener) }) { result ->
+        Core.background({ mine.logTo(Core.engine); mine.latency(Phone, list, Core.TEST_ADDRESS, 5000, Core.mozilla, listener) }) { result ->
             Core.main.removeCallbacks(redraw)
             isRunning = false
             test = null

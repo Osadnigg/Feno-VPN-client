@@ -23,6 +23,9 @@ const (
 	// half as long again, though nothing has changed.
 	warmRequests = 3
 	warmTime     = 500 * time.Millisecond
+
+	// askAgainAfter is the pause before a balancer that has just woken and refuses is asked again.
+	askAgainAfter = 300 * time.Millisecond
 )
 
 // URLReporter holds the results of BatchURLTest that the window has not fetched.
@@ -89,10 +92,27 @@ func (t urlTest) ask(ctx context.Context, exit *exit) (time.Duration, error) {
 	if ctx.Err() != nil || !t.observers.Wake(ctx, exit.tag) {
 		return took, err
 	}
-	if found, foundErr := t.measure(ctx, exit, t.timeout-blindly); foundErr == nil || err != nil {
+	if found, foundErr := t.measureAwake(ctx, exit, t.timeout-blindly); foundErr == nil || err != nil {
 		return found, foundErr
 	}
 	return took, nil
+}
+
+// measureAwake asks again while there is time. Over a slow line an observatory with dozens of servers knows none of them yet when it counts as
+// awake, and until then its balancer has only the fallback, which may refuse at once.
+func (t urlTest) measureAwake(ctx context.Context, exit *exit, timeout time.Duration) (time.Duration, error) {
+	begin := time.Now()
+	for {
+		took, err := t.measure(ctx, exit, timeout)
+		if err == nil || time.Since(begin)+askAgainAfter >= timeout {
+			return took, err
+		}
+		select {
+		case <-ctx.Done():
+			return 0, ctx.Err()
+		case <-time.After(askAgainAfter):
+		}
+	}
 }
 
 func (t urlTest) measure(ctx context.Context, exit *exit, timeout time.Duration) (time.Duration, error) {

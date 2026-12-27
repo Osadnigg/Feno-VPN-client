@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -24,12 +25,16 @@ type TestListener interface {
 type ServerTest struct {
 	ctx    context.Context
 	cancel context.CancelFunc
+	note   func(line string) // may be nil
 }
 
 func NewServerTest() *ServerTest {
 	ctx, cancel := context.WithCancel(context.Background())
 	return &ServerTest{ctx: ctx, cancel: cancel}
 }
+
+// LogTo makes the test write into the log of the engine why servers are silent.
+func (t *ServerTest) LogTo(e *Engine) { t.note = e.note }
 
 // Cancel makes the test return soon.
 func (t *ServerTest) Cancel() { t.cancel() }
@@ -55,20 +60,22 @@ func (t *ServerTest) Latency(platform Platform, servers string, address string, 
 	if err := json.Unmarshal([]byte(servers), &all); err != nil {
 		return err
 	}
-	r := &latencyRound{t, platform, address, time.Duration(timeoutMs) * time.Millisecond, mozilla, listener, make(chan struct{}, testsAtOnce)}
-	var wait sync.WaitGroup
-	groups := make(chan struct{}, groupsAtOnce)
-	for first := 0; first < len(all); first += groupSize {
-		groups <- struct{}{}
-		wait.Go(func() {
-			defer func() { <-groups }()
-			if t.ctx.Err() == nil {
-				r.group(first, all[first:min(first+groupSize, len(all))])
-			}
-		})
+	r := &latencyRound{ServerTest: t, platform: platform, address: address, timeout: time.Duration(timeoutMs) * time.Millisecond, mozilla: mozilla,
+		listener: listener, slots: make(chan struct{}, testsAtOnce)}
+	entries := make([]*entry, len(all))
+	for i, server := range all {
+		entries[i] = &entry{place: int32(i), server: server}
 	}
-	wait.Wait()
+	r.run(entries)
+	r.run(r.beginSecondTry())
 	return t.ctx.Err()
+}
+
+// entry is a server with its place in the list.
+type entry struct {
+	place  int32
+	server *Server
+	err    error // why it was silent at the first try
 }
 
 type latencyRound struct {
@@ -79,24 +86,107 @@ type latencyRound struct {
 	mozilla  bool
 	listener TestListener
 	slots    chan struct{}
+
+	mu       sync.Mutex
+	answered bool     // at least one server has
+	isLast   bool     // the silent get no further try
+	silent   []*entry // wait for the second try
 }
 
-// group measures the servers that share one box. The first of them has the place first in the list.
-func (r *latencyRound) group(first int, servers []*Server) {
+func (r *latencyRound) run(entries []*entry) {
+	var wait sync.WaitGroup
+	groups := make(chan struct{}, groupsAtOnce)
+	for group := range slices.Chunk(entries, groupSize) {
+		groups <- struct{}{}
+		wait.Go(func() {
+			defer func() { <-groups }()
+			if r.ctx.Err() == nil {
+				r.group(group)
+			}
+		})
+	}
+	wait.Wait()
+}
+
+// keep holds back a silent server for the second try. The whole list at once, with balancers that ask dozens of servers each, can be too much
+// for the line of a phone or for the provider, and then a server that works misses its time. With many silent servers it is not that, and
+// the user would only wait longer.
+func (r *latencyRound) keep(e *entry, err error) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.isLast || choosesItself(e.server) {
+		return false
+	}
+	e.err = err
+	r.silent = append(r.silent, e)
+	if len(r.silent) > testsAtOnce {
+		r.isLast = true
+		r.giveUp()
+	}
+	return true
+}
+
+// giveUp tells the listener about those that were held back. r.mu is locked.
+func (r *latencyRound) giveUp() {
+	for _, e := range r.silent {
+		r.report(e, 0, e.err)
+	}
+	r.silent = nil
+}
+
+// beginSecondTry returns the servers to measure once more, now that the others are done.
+func (r *latencyRound) beginSecondTry() []*entry {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.isLast = true
+	if !r.answered {
+		r.giveUp() // it is the network, not the servers
+	}
+	silent := r.silent
+	r.silent = nil
+	return silent
+}
+
+func (r *latencyRound) report(e *entry, ms int32, err error) {
+	if r.ctx.Err() != nil {
+		return
+	}
+	r.listener.Measured(e.place, ms)
+	if err != nil && r.note != nil && e.server != nil {
+		go func() { r.note("«" + e.server.Name + "» не отвечает: " + reason(r.platform, e.server, err)) }()
+	}
+}
+
+// group measures the servers that share one box.
+func (r *latencyRound) group(entries []*entry) {
+	servers := make([]*Server, len(entries))
+	for i, e := range entries {
+		servers[i] = e.server
+	}
 	bench := newBench(r.platform, servers, r.mozilla)
 	defer bench.close()
 	var wait sync.WaitGroup
-	for i := range servers {
+	for i, e := range entries {
 		r.slots <- struct{}{}
 		wait.Go(func() {
 			defer func() { <-r.slots }()
-			ms := int32(0)
-			if bench.usable[i] && r.ctx.Err() == nil {
-				ms, _ = milliseconds(probe.BatchURLTest(r.ctx, bench.box, []string{strconv.Itoa(i)}, r.address, 1, r.timeout, bench)[0])
+			if !bench.usable[i] {
+				r.report(e, 0, errors.New("настройки сервера не подходят"))
+				return
 			}
-			if r.ctx.Err() == nil {
-				r.listener.Measured(int32(first+i), ms)
+			if r.ctx.Err() != nil {
+				return
 			}
+			ms, err := milliseconds(probe.BatchURLTest(r.ctx, bench.box, []string{strconv.Itoa(i)}, r.address, 1, r.timeout, bench)[0])
+			if err != nil && r.keep(e, err) {
+				return
+			}
+			if err == nil {
+				r.mu.Lock()
+				r.answered = true
+				r.mu.Unlock()
+			}
+			r.report(e, ms, err)
 		})
 	}
 	wait.Wait()

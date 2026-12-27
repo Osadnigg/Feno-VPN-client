@@ -4,11 +4,15 @@ package probe
 
 import (
 	"context"
+	"errors"
+	"net"
 	"net/http"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	M "github.com/sagernet/sing/common/metadata"
 )
 
 func TestURLTest(t *testing.T) {
@@ -97,6 +101,32 @@ func (o *observers) Wake(context.Context, string) bool {
 		o.wake()
 	}
 	return o.found
+}
+
+// The fallback refuses at once, and the observatory finds a server only a while after it has woken.
+func TestURLTestAsksAgain(t *testing.T) {
+	world := newWorld(t, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), noNames)
+	const timeout = 3 * time.Second
+	for _, test := range []struct {
+		name   string
+		after  time.Duration
+		wanted bool
+	}{{"soon", 700 * time.Millisecond, true}, {"too late", time.Hour, false}} {
+		var known atomic.Int64
+		known.Store(int64(time.Hour))
+		begin := time.Now()
+		box := newTestBox(&outbound{tag: "exit", dial: func(ctx context.Context, network string, to M.Socksaddr) (net.Conn, error) {
+			if time.Since(begin) < time.Duration(known.Load()) {
+				return nil, errors.New("refused")
+			}
+			return world.dial(ctx, network, to)
+		}})
+		asleep := &observers{blind: map[string]bool{"exit": true}, found: true, wake: func() { known.Store(int64(time.Since(begin) + test.after)) }}
+		result := BatchURLTest(t.Context(), box, []string{"exit"}, "http://a.fenosa-test.com/", 1, timeout, asleep)[0]
+		if took := time.Since(begin); (result.Error == nil) != test.wanted || asleep.wakes.Load() != 1 || took > timeout {
+			t.Errorf("%s: %v after %v, woken %d times", test.name, result.Error, took, asleep.wakes.Load())
+		}
+	}
 }
 
 func TestURLTestWakesObservers(t *testing.T) {

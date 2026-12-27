@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -485,6 +486,102 @@ func TestLatency(t *testing.T) {
 	}
 	if len(got.ms) != 4 || got.ms[0] < 1 || got.ms[1] < 1 || got.ms[2] != 0 || got.ms[3] != 0 {
 		t.Errorf("%v", got.ms)
+	}
+}
+
+// crowded is the way to a server that lets nobody through while the others are being measured.
+func crowded(t *testing.T, port int, isOver *atomic.Bool) int {
+	gate, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = gate.Close() })
+	go func() {
+		for {
+			conn, err := gate.Accept()
+			if err != nil {
+				return
+			}
+			if !isOver.Load() {
+				_ = conn.Close()
+				continue
+			}
+			go func() {
+				defer conn.Close()
+				server, err := net.Dial("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
+				if err != nil {
+					return
+				}
+				defer server.Close()
+				go func() { _, _ = io.Copy(server, conn) }()
+				_, _ = io.Copy(conn, server)
+			}()
+		}
+	}()
+	return gate.Addr().(*net.TCPAddr).Port
+}
+
+type firstAnswer struct {
+	*measured
+	isOver *atomic.Bool
+}
+
+func (f *firstAnswer) Measured(index, ms int32) {
+	f.measured.Measured(index, ms)
+	if ms > 0 {
+		f.isOver.Store(true)
+	}
+}
+
+func TestLatencyAsksTheSilentAgain(t *testing.T) {
+	if err := Setup(t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	vpn := newVPNServer(t)
+	var isOver atomic.Bool
+	got := &firstAnswer{&measured{ms: map[int32]int32{}}, &isOver}
+	door := crowded(t, vpn.port, &isOver)
+	at := func(port int, name string) *Server {
+		server := socksServer(port)
+		server.Name, server.Address, server.Port = name, "127.0.0.1", port
+		return server
+	}
+	servers := []*Server{at(farAway(t, vpn.port, 300*time.Millisecond), "far"), at(door, "crowded"), at(1, "dead")}
+	engine := NewEngine(&testPhone{})
+	check := func(servers []*Server, listener TestListener) {
+		test := NewServerTest()
+		test.LogTo(engine)
+		_ = test.Latency(nil, string(mustJSON(servers)), "http://x.test/", 3000, false, listener)
+	}
+	check(servers, got)
+	if len(got.ms) != 3 || got.ms[0] < 1 || got.ms[1] < 1 || got.ms[2] != 0 {
+		t.Errorf("%v", got.ms)
+	}
+	for wait := 0; wait < 100 && !strings.Contains(engine.Log(), "dead"); wait++ {
+		time.Sleep(100 * time.Millisecond)
+	}
+	if words := engine.Log(); !strings.Contains(words, "«dead» не отвечает: его адрес недоступен в этой сети") || strings.Contains(words, "crowded") {
+		t.Errorf("the log: %s", words)
+	}
+
+	// Without any answer it is the network. With many silent servers it is not the crowd. Neither is worth a further wait.
+	isOver.Store(false)
+	for _, silent := range []int{3, testsAtOnce + 5} {
+		var many []*Server
+		for range silent {
+			many = append(many, at(door, "closed"))
+		}
+		got := &measured{ms: map[int32]int32{}}
+		check(many, got)
+		if len(got.ms) != silent || got.ms[0] != 0 || got.ms[int32(silent-1)] != 0 {
+			t.Errorf("%d silent servers: %v", silent, got.ms)
+		}
+	}
+	for wait := 0; wait < 100 && !strings.Contains(engine.Log(), "адрес доступен, но сервер не пропускает"); wait++ {
+		time.Sleep(100 * time.Millisecond)
+	}
+	if !strings.Contains(engine.Log(), "адрес доступен, но сервер не пропускает") {
+		t.Errorf("the log: %s", engine.Log())
 	}
 }
 
