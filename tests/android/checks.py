@@ -722,8 +722,11 @@ class Checks:
                 p.shell("input keyevent 3")
                 time.sleep(2)
                 width, height = p.size()
-                p.shell(f"input swipe {width // 2} {height * 8 // 10} {width // 2} {height // 10} 250")
-                time.sleep(2)
+                for _ in range(5): # a launcher that is busy with the new theme does not hear the first one
+                    p.shell(f"input swipe {width // 2} {height * 8 // 10} {width // 2} {height // 10} 250")
+                    time.sleep(2)
+                    if p.find("Feno"):
+                        break
                 node = p.wait("Feno", 20)
                 p.shot(f"icon-{wanted}")
                 # The letter is in the middle of the picture, so its edge is asked at several places.
