@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <color name="window">#f5f7fd</color>
+    <color name="launcher_back">#f4f6fa</color>
     <style name="Feno" parent="@android:style/Theme.Material.Light.NoActionBar">
         <item name="android:windowBackground">@color/window</item>
         <item name="android:colorAccent">#114fda</item>

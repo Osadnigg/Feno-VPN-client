@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <color name="window">#101320</color>
+    <!-- as in res/FenOsa.icon for macOS -->
+    <color name="launcher_back">#121214</color>
 </resources>
