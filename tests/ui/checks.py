@@ -1,6 +1,6 @@
 # FenOsa · 2026-12-22 · GPL-3.0
 """Checks of a whole built FenOsa, see docs/dev/TESTING.md.  python checks.py <FenOsa executable> [name of a check ...] [--jobs N]"""
-import atexit, base64, concurrent.futures, json, os, re, shutil, signal, socket, sqlite3, struct, subprocess, sys, tempfile, threading, time, traceback
+import atexit, base64, concurrent.futures, json, os, re, shutil, signal, socket, sqlite3, struct, subprocess, sys, tempfile, threading, time, traceback, urllib.parse
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from harness import PLATFORM, App, Fixtures, Processes, change_settings, children_of, link, memory_mb, remove, through  # noqa: E402
@@ -713,6 +713,69 @@ def pins(t):
     forms = (pin, base64.b64encode(bytes.fromhex(pin)).decode())
     found = [any(form in json.dumps(config) for form in forms) for (_, tun), config in sorted(dumped(t, folder).items()) if not tun]
     t.expect(found == [True, True, False], f"the certificates are known: {found}")
+
+
+@check
+def choosers(t):
+    """37. A server that chooses the best of many by itself: its link has one silent address, the whole configuration for Happ has all of them."""
+    quick, slow, silent = t.fx.server(0.01), t.fx.server(0.6), t.fx.server(dead=True)
+    auto = "⚡️ Лучший сервер"
+    link_of = lambda port, name: (f"vless://11111111-2222-3333-4444-555555555555@127.0.0.1:{port}?type=tcp&security=reality"
+                                  f"&pbk=Z84J2IelR9ch3k8VtlVhhs5ycBUlXA7wHBWcBrjqnAw&sni=name.example&encryption=none#{urllib.parse.quote(name)}")
+
+    def config(name, *ports):
+        return {"remarks": name,
+                "outbounds": [{"tag": f"proxy-{n}", "protocol": "socks", "settings": {"servers": [{"address": "127.0.0.1", "port": port}]}}
+                              for n, port in enumerate(ports)] + [{"tag": "direct", "protocol": "freedom"}],
+                "routing": {"balancers": [{"tag": "best", "selector": ["proxy-"], "fallbackTag": "proxy-0", "strategy": {"type": "leastPing"}}],
+                            "rules": [{"type": "field", "domain": ["domain:provider.example"], "outboundTag": "direct"},
+                                      {"type": "field", "network": "tcp,udp", "balancerTag": "best"}]},
+                "burstObservatory": {"subjectSelector": ["proxy-"], "pingConfig": {
+                    "destination": t.fx.url("/generate_204"), "interval": "1m", "timeout": "3s", "sampling": 1}}}
+
+    for name in ("one", "two"):
+        t.fx.for_app[name, "Happ"] = [config(auto, silent, slow, quick), config("Дважды", quick, slow), {**config("Другой", quick), "routing": {}}]
+    links = [link_of(silent, auto), link_of(silent, "Дважды"), link_of(silent, "Дважды"), link_of(silent, "Другой"), link(quick, "Обычный")]
+    folder = t.data(sub_auto_update="-5", url_test_timeout_ms="0")
+    app = t.start(folder)
+    t.subscribe(app, "one", "Локальная", links)
+    t.expect(names(app) == [auto, "Дважды", "Дважды", "Другой", "Обычный"], f"the servers keep their names and places: {names(app)}")
+
+    def ways():
+        """Name -> (the ports of its servers in Xray, whether the rules of the provider are inside)."""
+        with app.database() as db:
+            titles = dict(db.execute("SELECT id, name FROM profiles"))
+        found = {}
+        for (number, tun), files in dumped(t, folder).items():
+            if not tun:
+                text = json.dumps(files["xray"] or {})
+                found.setdefault(titles[number], []).append(([port for port in (silent, slow, quick) if f'"port": {port}' in text], "provider.example" in text))
+        return found
+
+    found = ways()
+    t.expect(found[auto] == [([silent, slow, quick], False)], f"all servers of the choice, without the rules that nobody has switched on: {found[auto]}")
+    t.expect(all(ports == [silent] for name in ("Дважды", "Другой") for ports, _ in found[name]), f"the other links stay: {found}")
+
+    app.click(cls="Fenosa::ActionTile", has="Проверить задержку")
+    app.wait(20, cls="Fenosa::ActionTile", has="Остановить")
+    app.wait(60, cls="Fenosa::ActionTile", has="Проверить задержку")
+    with app.database() as db:
+        results = dict(db.execute("SELECT name, latency FROM profiles"))
+    t.expect(0 < results[auto] < 400 and results["Другой"] < 0, f"the best of the choice is measured: {results}")
+    connect(t, app, names(app).index(auto))
+    t.fx.proxied[quick].clear()
+    through(int(app.setting("inbound_socks_port")), "some.example")
+    t.expect(any(host == "some.example" for host, _ in t.fx.proxied[quick]), "the connection takes the best server")
+
+    # The rules of the provider come along once they are wanted.
+    stop(app)
+    edit_group(folder, "Локальная", import_sub_route=1)
+    app = t.start(folder)
+    before = t.fx.times("/sub/one")
+    app.click(cls="Fenosa::ActionTile", has="Обновить")
+    app.until(lambda: t.fx.times("/sub/one") >= before + 2, what="the subscription is asked for under both names")
+    app.until(lambda: ways()[auto] == [([silent, slow, quick], True)], 20, "the rules of the provider are inside")
+    t.expect(names(app).count(auto) == 1, f"no server comes twice: {names(app)}")
 
 
 def whole(port, name, **rules):
@@ -1664,7 +1727,7 @@ def sections(t):
 
 @check
 def latency(t):
-    """1, 7. The latency test: HTTP GET through each server, the filter, "Самый быстрый", cancelling."""
+    """1, 7. The latency test: HTTP GET through each server, the filter, cancelling, no answer during a connection."""
     fast, slow, dead = t.fx.server(0.01), t.fx.server(0.5), t.fx.server(dead=True)
     folder = t.data(url_test_timeout_ms="0", sub_auto_update="-5")
     app = t.start(folder)
@@ -1679,7 +1742,7 @@ def latency(t):
     with app.database() as db:
         results = dict(db.execute("SELECT name, latency FROM profiles"))
     t.expect(results["Быстрый"] > 0 and results["Медленный 1"] > results["Быстрый"] and results["Мёртвый"] == -1, f"results: {results}")
-    # The filter: the tile measures what is shown, "Самый быстрый" the whole subscription.
+    # The filter: the tile measures what is shown.
     app.key("Ctrl+F")
     app.type("Медленный", a11y="Найти сервер")
     seen = len(t.fx.proxied[fast])
@@ -1687,13 +1750,12 @@ def latency(t):
     time.sleep(0.5)
     app.wait(60, cls="Fenosa::ActionTile", has="Проверить задержку")
     t.expect(len(t.fx.proxied[fast]) == seen, "with a filter only the shown servers are measured")
-    app.click(cls="Fenosa::PillButton", has="быстр")
-    app.wait(60, cls="Fenosa::Hero", has="Подключено")
-    hero = app.wait(cls="Fenosa::Hero")["a11y"]
-    t.expect("Быстрый" in hero, f"the fastest of the whole subscription, though the filter hides it: {hero}")
-    # Cancelling keeps the connection.
     app.type("", a11y="Найти сервер")
-    app.click(cls="Fenosa::PillButton", has="быстр")
+    connect(t, app, names(app).index("Быстрый"))
+    hero = app.wait(cls="Fenosa::Hero")["a11y"]
+    t.expect("Быстрый" in hero, f"connected: {hero}")
+    # Cancelling keeps the connection.
+    app.click(cls="Fenosa::ActionTile", has="Проверить задержку")
     app.click(cls="Fenosa::ActionTile", has="Остановить")
     app.wait(20, cls="Fenosa::ActionTile", has="Проверить задержку")
     time.sleep(1)
@@ -1702,7 +1764,7 @@ def latency(t):
     # Nobody answers: the connection stays too.
     t.fx.web.shutdown()
     t.fx.web.server_close()
-    app.click(cls="Fenosa::PillButton", has="быстр")
+    app.click(cls="Fenosa::ActionTile", has="Проверить задержку")
     app.wait(20, cls="Fenosa::ActionTile", has="Остановить")
     app.wait(60, cls="Fenosa::ActionTile", has="Проверить задержку")
     time.sleep(1)

@@ -129,6 +129,7 @@ class Provider(http.server.ThreadingHTTPServer):
 
     def __init__(self, port):
         self.links, self.routing, self.asked, self.title = [], None, [], "Проверка"
+        self.configs = None # whole configurations of Xray, which only Happ gets
         self.release, self.package, self.taken = None, None, [] # what stands for the latest release of GitHub: a version, a file, and who took what
         super().__init__(("127.0.0.1", port), ProviderHandler)
         threading.Thread(target=self.serve_forever, daemon=True).start()
@@ -145,7 +146,8 @@ class ProviderHandler(http.server.BaseHTTPRequestHandler):
         if self.server.routing:
             self.send_header("routing", "happ://routing/add/" + base64.b64encode(json.dumps(self.server.routing).encode()).decode())
         self.end_headers()
-        self.wfile.write("\n".join(self.server.links).encode())
+        whole = self.server.configs and self.headers.get("User-Agent", "").startswith("Happ/")
+        self.wfile.write((json.dumps(self.server.configs) if whole else "\n".join(self.server.links)).encode())
 
     def release(self):
         """Answers as GitHub does about the latest release. The app is built with this address: see fenoReleases in build.gradle.kts."""
@@ -635,6 +637,77 @@ class Checks:
         self.connected()
         if wrong:
             raise Failed("; ".join(wrong))
+
+    def auto(self):
+        """A server that chooses the best of many by itself: its link has one silent address, the whole choice comes for Happ alone."""
+        p, host, name, links = self.phone, self.options.host, "Лучший сервер", self.provider.links
+        way = lambda n, port: {"tag": f"proxy-{n}", "protocol": "socks", "settings": {"servers": [{"address": host, "port": port}]}}
+        self.provider.links = [f"vless://{UUID}@{host}:9?type=tcp&security=reality&pbk=Z84J2IelR9ch3k8VtlVhhs5ycBUlXA7wHBWcBrjqnAw&sni=feno.test#🇪🇺 {name}"] + links
+        self.provider.configs = [{
+            "remarks": f"🇪🇺 {name}", "outbounds": [way(1, 9), way(2, 1080), {"tag": "direct", "protocol": "freedom"}],
+            "routing": {"balancers": [{"tag": "best", "selector": ["proxy-"], "fallbackTag": "proxy-1", "strategy": {"type": "leastPing"}}],
+                        "rules": [{"type": "field", "network": "tcp,udp", "balancerTag": "best"}]},
+            "burstObservatory": {"subjectSelector": ["proxy-"], "pingConfig": {
+                "destination": "https://www.gstatic.com/generate_204", "interval": "1m", "timeout": "5s", "sampling": 1}}}]
+        self.provider.asked.clear()
+        try:
+            p.open()
+            self.page("Подключение")
+            self.to_the_top()
+            p.tap("Обновить подписку", wait=3)
+            self.seek(name)
+            print("    asked as", [h.get("User-Agent") for h in self.provider.asked])
+            self.to_the_top()
+            p.tap("Проверить задержку", wait=3)
+            p.wait("Проверить задержку", 60)
+            row = self.seek(name)
+            p.shot("auto")
+            if not re.search(r", \d+ мс", row["about"]):
+                raise Failed(f"no latency of the server that chooses by itself: {row['about']}")
+            self.pick(name)
+            time.sleep(3)
+            self.goes("one", "example.com", "vpn")
+            p.open()
+            self.connected()
+        finally:
+            self.provider.links, self.provider.configs = links, None
+            p.open()
+            self.to_the_top()
+            p.tap("Обновить подписку", wait=3)
+            self.pick("Простой сервер")
+            self.connected()
+
+    def icon(self):
+        """The icon among the apps of the phone is light or dark as the system is."""
+        p = self.phone
+        if p.api < 29:
+            return print("    this Android has no dark theme of its own")
+        wrong = []
+        for night, wanted in (("yes", "dark"), ("no", "light")):
+            p.shell(f"cmd uimode night {night}")
+            time.sleep(3)
+            for again in (False, True): # a launcher may keep the picture until it starts anew
+                p.shell("input keyevent 3")
+                time.sleep(2)
+                width, height = p.size()
+                p.shell(f"input swipe {width // 2} {height * 8 // 10} {width // 2} {height // 10} 250")
+                time.sleep(2)
+                node = p.wait("Feno", 20)
+                p.shot(f"icon-{wanted}")
+                # The letter is in the middle of the picture, so its edge is asked at several places.
+                found = [p.colour(node["place"], across, down) for across, down in ((.34, .22), (.66, .5), (.5, .14))]
+                got = "dark" if all(max(c) < 70 for c in found) else "light" if all(min(c) > 200 for c in found) else "neither"
+                print(f"    the system is {wanted}, the icon is {got} {found}{', the launcher has started anew' if again else ''}", flush=True)
+                if got == wanted:
+                    break
+                launcher = p.shell("cmd package resolve-activity --brief -c android.intent.category.HOME -a android.intent.action.MAIN").splitlines()[-1].split("/")[0]
+                p.shell(f"am force-stop {launcher}")
+                time.sleep(4)
+            else:
+                wrong.append(f"{wanted}: {got}")
+        p.open()
+        if wrong:
+            raise Failed("the icon does not follow the system: " + "; ".join(wrong))
 
     def switches(self):
         """Many changes of the server in a row: after each one there is an answer."""
@@ -1164,8 +1237,8 @@ def main():
         print(phone.adb("install", "-r", package, timeout=1200).strip().splitlines()[-1], os.path.basename(package), flush=True)
     phone.adb("reverse", "tcp:8000", "tcp:8000")
     checks = Checks(phone, exit_server, provider, options)
-    every = ["start", "latency", "group", "connect", "protocols", "steady", "switches", "without_vpn", "on_both_lists", "only_selected", "sites", "with_provider",
-             "performance", "network", "killed", "keyboard", "screens", "disconnect", "update", "replaced"]
+    every = ["start", "latency", "group", "connect", "protocols", "auto", "steady", "switches", "without_vpn", "on_both_lists", "only_selected", "sites", "with_provider",
+             "performance", "network", "killed", "keyboard", "screens", "disconnect", "icon", "update", "replaced"]
     failed = []
     for name in options.scenarios or every:
         started = time.time()
