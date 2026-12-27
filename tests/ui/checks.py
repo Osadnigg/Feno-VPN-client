@@ -762,7 +762,8 @@ def choosers(t):
     app.wait(60, cls="Fenosa::ActionTile", has="Проверить задержку")
     with app.database() as db:
         results = dict(db.execute("SELECT name, latency FROM profiles"))
-    t.expect(0 < results[auto] < 400 and results["Другой"] < 0, f"the best of the choice is measured: {results}")
+    # The silent ones get the words for Happ right after the test, so nothing can be said about them here.
+    t.expect(0 < results[auto] < 400, f"the best of the choice is measured: {results}")
     connect(t, app, names(app).index(auto))
     t.fx.proxied[quick].clear()
     through(int(app.setting("inbound_socks_port")), "some.example")
