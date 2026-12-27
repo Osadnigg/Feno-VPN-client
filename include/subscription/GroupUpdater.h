@@ -80,8 +80,11 @@ namespace Subscription {
         void afterCountryTest(int gid, bool interactive);
         void afterUrlTest(int gid, qint64 testedSince, const QList<int> &servers);
         void testSaved(int gid);
-        QList<int> endTrials(const QList<int> &servers);
-        bool tryOtherWords(int gid, const QList<int> &silent, const Finish &afterTest);
+        void tested(const QList<int> &servers, bool isConnectionSilent);
+        // Starts a test. False: there is nobody to do it.
+        bool test(const QList<int> &servers, const Finish &done);
+        QList<int> endTrials(const QList<int> &servers, QList<int> &returned);
+        bool tryOtherWords(int gid, const QList<int> &silent, const Finish &afterTest, bool isConnectionSilent = false);
         [[nodiscard]] qint64 nextRunOf(const Configs::Group &group, const AutoUpdatePlan &plan) const;
 
         JobQueue jobs;
@@ -96,7 +99,10 @@ namespace Subscription {
         // Only for jobs of the queue, so they need no lock. The words that servers of a group have not got, as its last update has brought them.
         QHash<int, QHash<int, ServerPtr>> spares;
         QHash<int, qint64> triedWords; // when a server has got others because it did not answer
-        QSet<int> onTrial;             // the servers that have them until a test says whether they help
+        QHash<int, qint64> askedWords; // when a group was updated for them
+        QHash<int, bool> onTrial;      // the servers that have them until a test says whether they help; true: an update has given them
+        QSet<int> restarted;           // those of them whose connection has begun with these words
+        QSet<int> triedInVain;         // their own words are better
 
         // When updates were last tried. Not saved, so that after a restart a failing subscription is tried once more.
         QHash<int, qint64> attempts;

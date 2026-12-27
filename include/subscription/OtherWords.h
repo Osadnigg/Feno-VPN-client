@@ -17,12 +17,14 @@ namespace Subscription {
     struct KnownWords {
         bool isOther = false;  // it has the words for another app
         bool isSilent = false; // and does not answer with those that it has
+        bool isTried = false;  // the others were tried, and it did not answer with them
     };
 
     // A server keeps its words until it does not answer; then it gets the others. For one that is new, or has not been tried in the other words yet,
     // the link will do, unless the server chooses from many: a link has only one of them.
     constexpr bool TakesOtherWords(bool choosesItself, const std::optional<KnownWords> &known) {
-        if (!known || (!known->isOther && !known->isSilent)) return choosesItself;
+        if (!known) return choosesItself;
+        if (!known->isOther && !known->isSilent) return choosesItself && !known->isTried;
         return known->isOther != known->isSilent;
     }
 
@@ -34,7 +36,7 @@ namespace Subscription {
         // What another app gets. withRules: the rules of the provider about sites come along.
         void learn(const QByteArray &configs, bool withRules);
         // A server that the group has now. isKept: if it has the words for another app, they stay, as the provider has not told them this time.
-        void remember(const ServerPtr &server, bool isSilent, bool isKept);
+        void remember(const ServerPtr &server, bool isSilent, bool isKept, bool isTried);
         // More than one server of the document has this name, so nobody can tell which is meant.
         void forget(const QString &name);
 
@@ -57,7 +59,7 @@ namespace Subscription {
 
         QHash<QString, Entry> entries;
         QHash<QString, KnownWords> known;
-        QHash<QString, ServerPtr> kept; // the saved servers that have the words for another app
+        QHash<QString, ServerPtr> kept; // the words for another app that saved servers have
         QHash<QString, ServerPtr> spare;
         QSet<QString> swapped;
     };

@@ -270,7 +270,8 @@ object Store {
 
     /**
      * New servers of the subscription. What the user has chosen moves to the server at the same address, or of the same name. The server of a
-     * running connection stays even if the provider has none like it any more: the connection goes on until the user ends it.
+     * running connection stays even if the provider has none like it any more: the connection goes on until the user ends it. One that the user
+     * has added and deletes goes at once.
      */
     fun replaceServers(item: Subscription, fresh: List<Server>) {
         val old = item.servers
@@ -284,7 +285,7 @@ object Store {
         }
         if (selectedFrom == item.id) {
             val now = item.server(selected)
-            if (now != null && next(now.key) == null && Link.from == item.id && !Link.isOff) {
+            if (item.url.isNotEmpty() && now != null && next(now.key) == null && Link.from == item.id && !Link.isOff) {
                 servers = fresh.toMutableList().apply { add(minOf(old.indexOf(now), size), now) }
             }
             selected = selected?.let { next(it) }

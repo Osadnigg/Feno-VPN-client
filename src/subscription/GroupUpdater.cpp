@@ -62,12 +62,13 @@ namespace Subscription {
         const auto outcome = std::make_shared<UpdateOutcome>(UpdateOutcome::failed(gid, UpdateOutcome::Failure::Internal, QStringLiteral("The update failed unexpectedly.")));
         const auto update = [=, this] {
             emit refreshStateChanged(gid);
-            GroupRefresh refresh(gid, surface, testsFor(gid, surface != Surface::Log), silent);
+            GroupRefresh refresh(gid, surface, testsFor(gid, surface != Surface::Log), silent, triedInVain);
             *outcome = refresh.run();
             if (outcome->ok()) {
                 if (const auto &words = refresh.spares()) spares.insert(gid, *words);
                 else spares.remove(gid);
-                for (const int id : refresh.changedWords()) onTrial << id;
+                for (const int id : refresh.changedWords()) onTrial.insert(id, true);
+                if (onTrial.contains(refresh.reconnected())) restarted << refresh.reconnected();
             }
             emit asyncUpdateCallback(gid);
         };
@@ -152,11 +153,8 @@ namespace Subscription {
     void GroupUpdater::testSaved(int gid) {
         const auto group = activeGroup(gid);
         if (group == nullptr || !group->sub_options.ping_on_start) return;
-        QMutexLocker locker(&mutex);
-        const auto test = urlTester;
-        locker.unlock();
         const auto servers = GroupCleanup(group).servers();
-        if (test && !servers.isEmpty()) test(servers, false, [this, servers] { Tested(servers); });
+        if (!servers.isEmpty()) test(servers, [this, servers] { Tested(servers); });
     }
 
     // ---- Servers that do not answer ----
@@ -186,77 +184,101 @@ namespace Subscription {
         }
     }
 
-    // The servers among these that do not answer. One that was on trial gets back what it had.
-    QList<int> GroupUpdater::endTrials(const QList<int> &servers) {
+    bool GroupUpdater::test(const QList<int> &servers, const Finish &done) {
+        QMutexLocker locker(&mutex);
+        const auto tester = urlTester;
+        locker.unlock();
+        if (tester) tester(servers, false, done);
+        return tester != nullptr;
+    }
+
+    // The servers among these that do not answer. One that was on trial gets back what it had. `returned` are those of them that had not been
+    // silent with it, for all that is known: only another test tells whether they are.
+    QList<int> GroupUpdater::endTrials(const QList<int> &servers, QList<int> &returned) {
         QList<int> silent;
-        QHash<int, QList<int>> returned;
+        QHash<int, QList<int>> changed;
         for (const auto &brief : Configs::dataManager->profilesRepo->GetProfileBriefs(servers)) {
-            const bool wasOnTrial = onTrial.remove(brief.id);
+            if (brief.latency == 0 || brief.latency == Configs::kLatencyInconclusive) continue; // the test has said nothing about it
+            const auto trial = onTrial.constFind(brief.id);
+            const bool wasOnTrial = trial != onTrial.constEnd();
+            const bool isFromUpdate = wasOnTrial && *trial;
+            if (wasOnTrial) onTrial.erase(trial);
+            const bool hasBegun = restarted.remove(brief.id) && Session::RunningUses(brief.id);
             if (!Configs::Profile::IsUnavailable(brief.latency)) continue;
             silent << brief.id;
             if (!wasOnTrial) continue;
             triedWords[brief.id] = QDateTime::currentSecsSinceEpoch();
-            // The connection has begun with these words. They do as little as the others.
-            if (Session::RunningUses(brief.id)) continue;
-            if (exchangeWords(brief.id, spares.value(brief.gid).value(brief.id))) returned[brief.gid] << brief.id;
+            if (hasBegun) continue; // it was silent with the words from before, and another restart would not help
+            if (!exchangeWords(brief.id, spares.value(brief.gid).value(brief.id))) continue;
+            changed[brief.gid] << brief.id;
+            triedInVain << brief.id;
+            if (isFromUpdate) returned << brief.id;
         }
-        for (const auto &[gid, ids] : returned.asKeyValueRange()) tellOfWords(gid, ids);
+        for (const auto &[gid, ids] : changed.asKeyValueRange()) tellOfWords(gid, ids);
         return silent;
     }
 
-    // True: servers have got other words, and are being tested now. After that comes `afterTest`.
-    bool GroupUpdater::tryOtherWords(int gid, const QList<int> &silent, const Finish &afterTest) {
+    // True: servers have got other words and are being tested now, and after that comes `afterTest`; or an update will bring the words, and a test of
+    // its own.
+    bool GroupUpdater::tryOtherWords(int gid, const QList<int> &silent, const Finish &afterTest, bool isConnectionSilent) {
         constexpr qint64 pause = 3600;
         const auto group = activeGroup(gid);
         if (group == nullptr || group->url.isEmpty()) return false;
         const auto now = QDateTime::currentSecsSinceEpoch();
+        const int running = Engine::Lifecycle::ResumeTargetId();
         auto waiting = silent;
-        waiting.removeIf([&](int id) { return now - triedWords.value(id, 0) < pause; });
+        waiting.removeIf([&](int id) {
+            // A test goes its own way: the connection may work all the same, and it is worth more than the test.
+            if (id == running && !isConnectionSilent && Session::RunningUses(id)) return true;
+            return now - triedWords.value(id, 0) < pause;
+        });
         if (waiting.isEmpty()) return false;
-        for (const int id : waiting) triedWords[id] = now;
 
         if (!spares.contains(gid)) { // no update since the program has started, or the provider has not told them then
+            if (now - askedWords.value(gid, 0) < pause) return false;
+            askedWords[gid] = now;
+            for (const int id : waiting) triedWords[id] = now;
             const QMutexLocker locker(&mutex);
             if (!isQueued(gid)) queueUpdate(gid, Surface::Log, {}, false, QSet<int>(waiting.begin(), waiting.end()));
-            return false;
+            return true;
         }
+        for (const int id : waiting) triedWords[id] = now;
         const auto words = spares.value(gid);
         QList<int> changed;
         for (const int id : waiting) {
             if (!exchangeWords(id, words.value(id))) continue;
             changed << id;
-            onTrial << id;
+            onTrial.insert(id, false);
         }
         if (changed.isEmpty()) return false;
         LogForUser(QObject::tr("Серверов без ответа: %1. Пробуем настройки, которые провайдер %2 даёт другим приложениям.").arg(changed.size()).arg(group->name));
 
-        const int running = Engine::Lifecycle::ResumeTargetId();
         const bool isRunning = changed.contains(running) && Session::RunningUses(running);
-        if (isRunning) Engine::Lifecycle::StopRunningProfile(false, true, false, false);
+        if (isRunning) {
+            restarted << running;
+            Engine::Lifecycle::StopRunningProfile(false, true, false, false);
+        }
         tellOfWords(gid, changed);
         if (isRunning) Engine::EngineEvents::SubscriptionReplacedRunning(running); // it did not answer, so nothing is lost
-        QMutexLocker locker(&mutex);
-        const auto test = urlTester;
-        locker.unlock();
-        if (!test) return false;
-        test(changed, false, afterTest);
-        return true;
+        return test(changed, afterTest);
     }
 
-    void GroupUpdater::Tested(const QList<int> &servers) {
+    void GroupUpdater::Tested(const QList<int> &servers) { tested(servers, false); }
+
+    void GroupUpdater::tested(const QList<int> &servers, bool isConnectionSilent) {
         jobs.add({[=, this] {
-            for (const auto &[gid, silent] : byGroup(endTrials(servers)).asKeyValueRange()) {
-                tryOtherWords(gid, silent, [this, ids = silent] { Tested(ids); });
+            QList<int> returned;
+            const auto silent = byGroup(endTrials(servers, returned));
+            if (!returned.isEmpty()) test(returned, [this, ids = returned] { Tested(ids); });
+            for (const auto &[gid, ids] : silent.asKeyValueRange()) {
+                tryOtherWords(gid, ids, [this, changed = ids] { Tested(changed); }, isConnectionSilent);
             }
         }});
     }
 
     void GroupUpdater::Silent(int server) {
-        QMutexLocker locker(&mutex);
-        const auto test = urlTester;
-        locker.unlock();
-        // It tells a server that does not answer from a computer without internet.
-        if (test && server >= 0) test({server}, false, [this, server] { Tested({server}); });
+        // The test tells a server that does not answer from a computer without internet.
+        if (server >= 0) test({server}, [this, server] { tested({server}, true); });
     }
 
     // ---- Tests after an update ----
@@ -302,7 +324,11 @@ namespace Subscription {
         const auto group = activeGroup(gid);
         if (group == nullptr) return;
         // Whether a server is gone is known only after it has not answered in other words either.
-        if (tryOtherWords(gid, endTrials(servers), [=, this] { jobs.add({[=, this] { afterUrlTest(gid, testedSince, servers); }}); })) return;
+        const auto again = [=, this] { jobs.add({[=, this] { afterUrlTest(gid, testedSince, servers); }}); };
+        QList<int> returned;
+        const auto silent = endTrials(servers, returned);
+        if (!returned.isEmpty() && test(returned, again)) return;
+        if (tryOtherWords(gid, silent, again)) return;
         const auto options = group->sub_options;
         if (!options.url_test || (!options.remove_unavailable && !options.sort_by_latency)) return;
 

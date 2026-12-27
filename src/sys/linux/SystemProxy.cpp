@@ -7,6 +7,8 @@
 #include "include/sys/ProxyNote.h"
 #include "include/sys/RunTool.h"
 
+#include <algorithm>
+
 // There is no one setting on Linux. GNOME's is written on every desktop, since GTK programs and Firefox read it everywhere; KDE has
 // one of its own.
 
@@ -16,6 +18,10 @@ namespace {
 
     // What the desktops had before, as their tools write it: {"gnome": {"mode": "'none'", …}, "kde": {"ProxyType": "0", …}}.
     QJsonObject proxyBefore;
+
+    // Where ours leads to.
+    QString ourHost;
+    QString ourPort;
 
     struct ProxyCommand {
         QString program;
@@ -114,6 +120,29 @@ namespace {
                && values[QStringLiteral(".http port")].toString() == port;
     }
 
+    // The desktops that the user has given another proxy meanwhile, or none, keep it. Those that do not tell are taken for ours.
+    void leaveOut(ProxyTools &tools, const QJsonObject &now, const QString &host, const QString &port) {
+        const auto isTaken = [&](const QString &desktop) {
+            const auto values = now[desktop].toObject();
+            const bool tells = std::ranges::any_of(values.keys(), [&values](const QString &key) { return !values[key].toString().isEmpty(); });
+            return tells && !isOurs(now, desktop, host, port);
+        };
+        if (isTaken(QStringLiteral("gnome"))) tools.gnome.clear();
+        if (isTaken(QStringLiteral("kde"))) tools.kde.clear();
+    }
+
+    // A proxy of another app on this computer that has been closed since.
+    bool isDead(const QJsonObject &values, const QStringList &keys) {
+        QStringList addresses;
+        for (const auto &key : keys) {
+            const auto port = values[key + QStringLiteral(" port")].toString();
+            auto address = values[key].toString().isEmpty() ? values[key + QStringLiteral(" host")].toString() + u':' + port : values[key].toString().replace(u' ', u':');
+            address.remove(u'\'');
+            if (!address.startsWith(u':') && !address.endsWith(QLatin1String(":0"))) addresses << address;
+        }
+        return Sys::ProxyNote::leadsNowhere(addresses.join(u';'));
+    }
+
     // Without anything known from before it is no proxy at all.
     QList<ProxyCommand> commandsToGiveBack(const ProxyTools &tools, const QJsonObject &before) {
         QList<ProxyCommand> commands;
@@ -122,7 +151,8 @@ namespace {
             for (const auto *name : kGnomeKeys) {
                 const auto key = QString::fromLatin1(name);
                 const bool isMode = key == QLatin1String(" mode");
-                const auto value = values[key].toString(isMode ? QStringLiteral("none") : QString());
+                auto value = values[key].toString(isMode ? QStringLiteral("none") : QString());
+                if (value == QLatin1String("'manual'") && isDead(values, {QStringLiteral(".http"), QStringLiteral(".https"), QStringLiteral(".socks")})) value = QStringLiteral("none");
                 if (!value.isEmpty()) commands << gnomeSet(tools.gnome, key.section(u' ', 0, 0), key.section(u' ', 1), value);
             }
         }
@@ -130,7 +160,9 @@ namespace {
             const auto values = before[QStringLiteral("kde")].toObject();
             for (const auto *name : kKdeKeys) {
                 const auto key = QString::fromLatin1(name);
-                const auto value = values[key].toString();
+                auto value = values[key].toString();
+                if (key == QLatin1String("ProxyType") && value == QLatin1String("1")
+                    && isDead(values, {QStringLiteral("httpProxy"), QStringLiteral("httpsProxy"), QStringLiteral("socksProxy")})) value = QStringLiteral("0");
                 if (key != QLatin1String("ProxyType")) {
                     if (values.contains(key)) commands << kdeSet(tools.kde, key, value);
                 } else {
@@ -167,13 +199,17 @@ QString SystemProxy_Apply(const QString &host, int port, const QString &) {
     // First the note, then the change: the other way round, a crash between them would leave the setting behind for good.
     Sys::ProxyNote::write({{QStringLiteral("host"), host}, {QStringLiteral("port"), number}, {QStringLiteral("before"), proxyBefore}});
     systemProxyIsOurs = true;
+    ourHost = host;
+    ourPort = number;
     return runAll(commands);
 }
 
 QString SystemProxy_Clear() {
     const QMutexLocker lock(&systemProxyMutex);
     if (!systemProxyIsOurs) return {};
-    const auto problems = runAll(commandsToGiveBack(findProxyTools(), proxyBefore));
+    auto tools = findProxyTools();
+    leaveOut(tools, proxyNow(tools), ourHost, ourPort);
+    const auto problems = runAll(commandsToGiveBack(tools, proxyBefore));
     if (!problems.isEmpty()) return problems;
     systemProxyIsOurs = false;
     proxyBefore = {};

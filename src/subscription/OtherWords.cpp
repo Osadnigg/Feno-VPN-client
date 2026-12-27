@@ -81,7 +81,7 @@ namespace Subscription {
         for (const auto &key : repeated) entries.remove(key);
     }
 
-    void OtherWords::remember(const ServerPtr &server, bool isSilent, bool isKept) {
+    void OtherWords::remember(const ServerPtr &server, bool isSilent, bool isKept, bool isTried) {
         const auto key = keyOf(server->outbound->name);
         if (key.isEmpty()) return;
         const bool isOther = hasOtherWords(*server);
@@ -90,8 +90,14 @@ namespace Subscription {
             kept.insert(key, nullptr);
             return;
         }
-        known.insert(key, {.isOther = isOther, .isSilent = isSilent});
-        if (isOther && isKept) kept.insert(key, server);
+        known.insert(key, {.isOther = isOther, .isSilent = isSilent, .isTried = isTried});
+        if (!isOther || !isKept) return;
+        // Like one that has just arrived: the saved one may be deleted before.
+        const auto same = std::make_shared<Configs::Profile>();
+        same->type = server->type;
+        same->name = server->name;
+        same->outbound = server->outbound;
+        kept.insert(key, same);
     }
 
     void OtherWords::forget(const QString &name) {

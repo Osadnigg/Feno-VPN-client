@@ -34,8 +34,8 @@ namespace Subscription {
             StartTest latencies;
         };
 
-        // silent: servers that do not answer, besides those that a test has found.
-        GroupRefresh(int gid, Surface surface, Tests tests, QSet<int> silent = {});
+        // silent: servers that do not answer, besides those that a test has found. tried: those that did not answer in the other words.
+        GroupRefresh(int gid, Surface surface, Tests tests, QSet<int> silent = {}, QSet<int> tried = {});
 
         UpdateOutcome run();
 
@@ -43,6 +43,8 @@ namespace Subscription {
         // Without a value: the provider has not told them this time.
         [[nodiscard]] const std::optional<QHash<int, ServerPtr>> &spares() const { return spareWords; }
         [[nodiscard]] const QList<int> &changedWords() const { return onTrial; }
+        // The server whose connection has begun anew with what the update has brought, or -1.
+        [[nodiscard]] int reconnected() const { return restarted; }
 
     private:
         // The steps in their order. False: this was the last one, and `outcome` says why.
@@ -69,7 +71,7 @@ namespace Subscription {
         void applyUpdates(const QList<ServerUpdate> &updates, const ServerIntake &intake);
         void applyChanges(const GroupChanges &changes, const ServerIntake &intake);
         void exchange(const QList<int> &leaving, QList<int> order) const;
-        void reconnectUpdated() const;
+        void reconnectUpdated();
 
         std::shared_ptr<Configs::Group> group;
         Surface surface;
@@ -80,6 +82,7 @@ namespace Subscription {
         RequestIdentity identity;
         Download download;
         QSet<int> silent;
+        QSet<int> tried;
         ServerTwins twins;
         OtherWords words;
         bool hasAskedOthers = false;
@@ -103,6 +106,7 @@ namespace Subscription {
         QSet<int> kept;
         QList<int> untested;
         int updatedRunning = -1;
+        int restarted = -1;
         QString changes; // for the log
     };
 }

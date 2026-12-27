@@ -160,7 +160,7 @@ namespace Fenosa {
         });
         // The mode that has made Feno ask for the rights. It needs the new core, which has them.
         connect(events, &Engine::EngineEvents::coreRightsGiven, this, [this] { m_hasNewRights = m_modeAfterRights && !m_modeWaits.hasExpired(); });
-        connect(Engine::host()->supervisor(), &Engine::CoreSupervisor::rpcConnected, this, [this] {
+        connect(Engine::host()->supervisor(), &Engine::CoreSupervisor::coreStarted, this, [this] {
             if (!std::exchange(m_hasNewRights, false)) return;
             if (const auto mode = std::exchange(m_modeAfterRights, std::nullopt)) setMode(*mode);
         }, Qt::QueuedConnection);

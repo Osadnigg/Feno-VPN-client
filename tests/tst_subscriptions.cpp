@@ -146,6 +146,9 @@ private slots:
         QVERIFY(TakesOtherWords(false, other));
         QVERIFY(!TakesOtherWords(false, silentOther));
         QVERIFY(!TakesOtherWords(true, silentOther));
+        // The others have not helped: they are not tried again with every update, only when it is silent.
+        QVERIFY(!TakesOtherWords(true, KnownWords{.isTried = true}));
+        QVERIFY(TakesOtherWords(true, KnownWords{.isSilent = true, .isTried = true}));
     }
 
     // --- Reading text ---

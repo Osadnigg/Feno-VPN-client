@@ -161,7 +161,7 @@ object Refresh {
         val silent = servers.filter { Store.ms[it.key] == 0 }
         if (silent.isNotEmpty() && !Phone.isOnline()) return
         val tested = servers.filter { onTrial.remove(mark(item, it)) }
-        val failed = tested.filter { it in silent && !(Link.from == item.id && Link.phase == Phase.On && Link.server?.key == it.key) }
+        val failed = tested.filter { it in silent && !(Link.from == item.id && Link.phase == Phase.On && Link.server?.json?.toString() == it.json.toString()) }
         val returned = exchange(item, failed)
         for (server in returned) Store.ms[server.key] = 0
         if (returned.isNotEmpty()) {

@@ -5,7 +5,6 @@ package rpc
 import (
 	"net/netip"
 	"slices"
-	"time"
 
 	"FenOsaCore/internal/netmon"
 
@@ -41,15 +40,13 @@ func (c *core) followNetwork() {
 		}
 		if network != nil && !isSameNetwork(last, network) {
 			// The connections that Xray keeps for the next requests (XHTTP, gRPC, Mux) lead through the network before. Without this
-			// nothing would load until each of them has given up. Not in the callback, which holds up the monitor.
-			go stack.Recycle(recyclePause)
+			// nothing would load until each of them has given up. Not in the callback, which holds up the monitor. The monitor waits until a
+			// change is over, so there is no need for a pause: the next one is another network again.
+			go stack.Recycle(0)
 		}
 		last = network
 	})
 }
-
-// recyclePause is how long a network may take to settle: it often comes in several steps.
-const recyclePause = 2 * time.Second
 
 // isSameNetwork tells whether connections go on. IPv6 addresses for privacy come and go all the time, so those of IPv4 count if there are any.
 func isSameNetwork(before, now *control.Interface) bool {

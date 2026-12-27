@@ -53,8 +53,9 @@ namespace Subscription {
         }
     }
 
-    GroupRefresh::GroupRefresh(int gid, Surface surface, Tests tests, QSet<int> silent)
-        : group(Configs::dataManager->groupsRepo->GetGroup(gid)), surface(surface), tests(std::move(tests)), outcome{.gid = gid}, silent(std::move(silent)) {}
+    GroupRefresh::GroupRefresh(int gid, Surface surface, Tests tests, QSet<int> silent, QSet<int> tried)
+        : group(Configs::dataManager->groupsRepo->GetGroup(gid)), surface(surface), tests(std::move(tests)), outcome{.gid = gid}, silent(std::move(silent)),
+          tried(std::move(tried)) {}
 
     UpdateOutcome GroupRefresh::run() {
         if (!load() || !worthTaking() || !makeRoom() || !takeServers()) return outcome;
@@ -118,7 +119,7 @@ namespace Subscription {
         cleanup.emplace(group);
         if (hasAskedOthers) {
             EachServer(cleanup->servers(), [this](const ServerPtr &server) {
-                words.remember(server, server->IsUnavailable() || silent.contains(server->id), othersFailed);
+                words.remember(server, server->IsUnavailable() || silent.contains(server->id), othersFailed, tried.contains(server->id));
                 if (othersFailed) twins.learn(*server);
             });
         }
@@ -445,11 +446,17 @@ namespace Subscription {
         spareWords.emplace();
         constexpr qsizetype enough = 2000; // they stay in memory
         if (words.spares().isEmpty() || words.spares().size() > enough) return;
-        EachServer(cleanup->servers(), [this](const ServerPtr &server) {
-            const auto key = OtherWords::keyOf(server->outbound->name);
-            if (const auto spare = words.spares().value(key)) spareWords->insert(server->id, spare);
-            if (words.changed().contains(key)) onTrial << server->id;
+        QList<std::pair<int, QString>> servers;
+        QHash<QString, int> times;
+        EachServer(cleanup->servers(), [&](const ServerPtr &server) {
+            servers.append({server->id, OtherWords::keyOf(server->outbound->name)});
+            ++times[servers.last().second];
         });
+        for (const auto &[id, key] : servers) {
+            if (times.value(key) > 1) continue; // an old one of the same name was kept, and nobody can tell which is meant
+            if (const auto spare = words.spares().value(key)) spareWords->insert(id, spare);
+            if (words.changed().contains(key)) onTrial << id;
+        }
     }
 
     // ---- What follows ----
@@ -471,7 +478,7 @@ namespace Subscription {
         Engine::EngineEvents::SubscriptionFinished(-1, true);
     }
 
-    void GroupRefresh::reconnectUpdated() const {
+    void GroupRefresh::reconnectUpdated() {
         if (updatedRunning < 0 || Engine::Lifecycle::ResumeTargetId() != updatedRunning || !Session::RunningUses(updatedRunning)) return;
         const auto server = Configs::dataManager->profilesRepo->GetProfile(updatedRunning);
         if (server == nullptr) return;
@@ -485,6 +492,7 @@ namespace Subscription {
         // The event connects only when nothing runs.
         Engine::Lifecycle::StopRunningProfile(false, true, false, false);
         Engine::EngineEvents::SubscriptionReplacedRunning(updatedRunning);
+        restarted = updatedRunning;
     }
 
     void GroupRefresh::startTests() const {

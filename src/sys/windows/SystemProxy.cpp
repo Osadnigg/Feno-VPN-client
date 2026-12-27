@@ -11,6 +11,7 @@
 #include <ras.h>
 #include <raserror.h>
 
+#include <algorithm>
 #include <map>
 #include <optional>
 #include <span>
@@ -36,6 +37,9 @@ namespace {
 
     // The connections that send their traffic to us.
     std::map<std::wstring, Before> proxiedConnections;
+
+    // What was written there: the text and the address in it.
+    QStringList ours;
 
     INTERNET_PER_CONN_OPTION_LISTW optionList(std::wstring &connection, std::span<ProxyOption> options) {
         INTERNET_PER_CONN_OPTION_LISTW list{};
@@ -73,7 +77,7 @@ namespace {
 
     bool giveBack(const std::wstring &connection, const Before &before) {
         const DWORD flags = before.flags & kUserFlags;
-        if (!before.server.isEmpty()) return useProxy(connection, before.server.toStdWString(), flags);
+        if (!before.server.isEmpty() && !Sys::ProxyNote::leadsNowhere(before.server)) return useProxy(connection, before.server.toStdWString(), flags);
         ProxyOption option = flagsOption(PROXY_TYPE_DIRECT | flags);
         return writeOptions(connection, {&option, 1});
     }
@@ -98,6 +102,17 @@ namespace {
         if (text != nullptr) GlobalFree(text);
         if (!(options[0].Value.dwValue & PROXY_TYPE_PROXY)) return {};
         return server;
+    }
+
+    // Takes our proxy away. What the user has chosen meanwhile stays.
+    bool takeBack(const std::wstring &connection, Before before) {
+        if (const auto proxy = proxyInUse(connection)) {
+            if (std::ranges::none_of(ours, [&proxy](const QString &own) { return proxy->contains(own); })) return true;
+        } else {
+            if (userFlagsOf(connection) != 0) return true;
+            before.server.clear(); // they have switched the proxy off
+        }
+        return giveBack(connection, before);
     }
 
     std::vector<std::wstring> allConnections(QStringList &problems) {
@@ -164,6 +179,7 @@ QString SystemProxy_Apply(const QString &host, int port, const QString &windowsF
         const auto proxy = proxyInUse(connection).value_or(QString());
         proxiedConnections[connection] = {.flags = userFlagsOf(connection), .server = proxy == server ? QString() : proxy};
     }
+    ours << server << serverText(host, port, {});
     // First the note, then the change: the other way round, a crash between them would leave the setting behind for good.
     writeNote(server);
     for (const auto &connection : connections) {
@@ -178,11 +194,14 @@ QString SystemProxy_Clear() {
     if (proxiedConnections.empty()) return {};
     QStringList problems;
     std::erase_if(proxiedConnections, [&problems](const auto &entry) {
-        if (giveBack(entry.first, entry.second)) return true;
+        if (takeBack(entry.first, entry.second)) return true;
         problems << refusedBy(entry.first);
         return false; // the next Clear tries again
     });
-    if (proxiedConnections.empty()) Sys::ProxyNote::remove();
+    if (proxiedConnections.empty()) {
+        ours.clear();
+        Sys::ProxyNote::remove();
+    }
     announceProxy();
     return problems.join(QStringLiteral("; "));
 }
