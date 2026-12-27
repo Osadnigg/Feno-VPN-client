@@ -20,8 +20,8 @@ object Refresh {
 
     fun isBusy(item: Subscription) = item.id in busy
 
-    /** [done] hears what is wrong, or nothing. */
-    fun load(item: Subscription, done: (String?) -> Unit = {}) {
+    /** [done] hears what is wrong, or nothing. [silent] are the keys of servers that do not answer, besides those that a check has found. */
+    fun load(item: Subscription, silent: Set<String> = emptySet(), done: (String?) -> Unit = {}) {
         if (item.url.isEmpty() || !busy.add(item.id)) return done(null)
         news.tell()
         val address = item.url
@@ -30,15 +30,21 @@ object Refresh {
             busy -= item.id
             val answer = result.getOrNull()
             val problem = answer?.optString("error") ?: "Не удалось загрузить подписку. Проверьте сеть и ссылку."
+            var changed = emptyList<Server>()
             if (answer != null && item in Store.subscriptions) {
-                if (problem.isEmpty()) take(item, answer)
+                if (problem.isEmpty()) changed = take(item, answer, silent) else if (answer.optBoolean("hasNotes")) {
+                    note(item, answer)
+                    Store.save()
+                }
             }
             news.tell()
             done(problem.ifEmpty { null })
+            Measure.run(changed)
         }
     }
 
-    private fun take(item: Subscription, answer: JSONObject) {
+    /** What the provider says about the subscription. It may come without servers: with the traffic used up, for instance. */
+    private fun note(item: Subscription, answer: JSONObject) {
         val title = answer.optString("title")
         if (!item.isNamed && title.isNotEmpty()) item.name = title
         item.up = answer.optLong("up")
@@ -49,45 +55,104 @@ object Refresh {
         item.site = answer.optString("site")
         item.support = answer.optString("support")
         item.announce = answer.optString("announce")
+    }
+
+    /** Returns the servers that come in other words now. */
+    private fun take(item: Subscription, answer: JSONObject, silent: Set<String>): List<Server> {
+        note(item, answer)
         item.updated = System.currentTimeMillis()
         item.readBy = BuildConfig.VERSION_NAME
         val rules = answer.optJSONObject("routing")
         val isChanged = rules?.toString() != item.routing?.toString()
         item.routing = rules
-        Store.replaceServers(item, Store.serversIn(answer.optJSONArray("servers") ?: JSONArray()))
-        // The connection takes over new rules of the provider as it does the lists of the user.
-        if (isChanged && Link.from == item.id) Tunnel.apply()
+        val before = item.servers.associate { it.fullName to it.isInOtherWords }
+        Store.replaceServers(item, Store.serversIn(words(item, answer, silent)))
+        val changed = item.servers.filter { before[it.fullName].let { was -> was != null && was != it.isInOtherWords } }
+        for (server in changed) Store.ms -= server.key // measured in the words from before
+        // The connection takes over new rules of the provider as it does the lists of the user. One that works is not ended for new settings of
+        // its server: they are for the next time.
+        if (Link.from == item.id && (isChanged || Link.phase != Phase.On && isServerNew())) Tunnel.apply()
+        return changed
     }
+
+    /** Whether the chosen server has other settings now than the connection. */
+    fun isServerNew() = Store.selectedServer().let { it != null && it.json.toString() != Link.server?.json?.toString() }
+
+    /**
+     * A provider may describe a server to other apps in other words: with all addresses instead of one, or with a certificate of its own. The core
+     * asks for them and puts them beside those for Feno. A server keeps the words that it had until it does not answer; then it gets the others.
+     * If the provider does not tell them this time, what is known stays.
+     */
+    private fun words(item: Subscription, answer: JSONObject, silent: Set<String>): JSONArray {
+        val list = answer.optJSONArray("servers")?.objects() ?: emptyList()
+        val isAlone = answer.optBoolean("isAlone")
+        val saved = item.servers.groupBy { it.fullName }
+        val fresh = list.groupBy { it.optString("name") }
+        item.hasOtherWords = list.any { it.has("other") } || isAlone && item.hasOtherWords
+        return JSONArray(list.map { server ->
+            val other = server.remove("other") as? JSONObject
+            val name = server.optString("name")
+            val old = saved[name]?.singleOrNull()?.takeIf { fresh[name]?.size == 1 } ?: return@map server
+            if (other == null) return@map if (isAlone && old.isInOtherWords) old.json else server
+            val isSilent = old.key in silent || Store.ms[old.key] == 0
+            // Not yet tried in other words: what comes first is the better choice.
+            if (!isSilent && !old.isInOtherWords) return@map server
+            listOf(server, other).first { it.optString("from").isNotEmpty() == (old.isInOtherWords != isSilent) }
+        })
+    }
+
+    private val tried = HashMap<Int, Long>()
+
+    /** Some servers do not answer: tries the other words for them, if there are any. Not more often than once an hour. */
+    fun tryOtherWords(item: Subscription, silent: List<Server>) {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (silent.isEmpty() || !item.hasOtherWords || isBusy(item) || now - (tried[item.id] ?: -HOUR) < HOUR) return
+        tried[item.id] = now
+        load(item, silent.map { it.key }.toSet()) { problem -> if (problem != null) tried -= item.id }
+    }
+
+    private const val HOUR = 3600_000L
 
     fun isDue(item: Subscription) = item.url.isNotEmpty() && item.auto && Store.autoUpdate &&
         (item.readBy != BuildConfig.VERSION_NAME || System.currentTimeMillis() - item.updated > (if (item.interval in 1..720) item.interval else 12) * 3600_000L)
 
-    /** Adds what the user has pasted: an address of a subscription, or servers. [done] hears the subscription or the problem. */
-    fun add(text: String, name: String, hwid: Boolean, done: (Subscription?, String?) -> Unit) {
-        val address = subscriptionIn(text)
-        if (address == null) {
-            Core.background({ JSONObject(Mobile.readDocument(text.toByteArray())) }) { result ->
-                val answer = result.getOrNull()
-                val servers = Store.serversIn(answer?.optJSONArray("servers") ?: JSONArray())
-                if (servers.isEmpty()) {
-                    val problem = answer?.optString("problem").orEmpty()
-                    return@background done(null, if (problem.isEmpty()) "Это не похоже на ссылку подписки или ключ сервера. Скопируйте её целиком." else "Не получилось прочитать: $problem")
-                }
-                val item = Store.byHand()
-                val all = item.servers + servers.filter { new -> item.servers.none { it.key == new.key } }
-                if (all.size == item.servers.size) return@background done(item, "Эти серверы уже есть в списке.")
-                Store.replaceServers(item, all)
-                Store.current = item.id
-                Store.save()
-                done(item, null)
+    /** Adds what the user has pasted: an address of a subscription, also inside a link of an app, or servers. [done] hears the subscription or the problem. */
+    fun add(text: String, name: String, hwid: Boolean, done: (Subscription?, String?) -> Unit) =
+        Core.background({ JSONObject(Mobile.openLink(text)) }) { result ->
+            val link = result.getOrNull() ?: JSONObject()
+            val address = link.optString("address")
+            val problem = link.optString("problem")
+            when {
+                problem.isNotEmpty() -> done(null, problem)
+                address.isEmpty() -> addServers(text, done)
+                else -> subscribe(address, name, link.optString("name"), hwid, done)
             }
-            return
         }
+
+    private fun addServers(text: String, done: (Subscription?, String?) -> Unit) =
+        Core.background({ JSONObject(Mobile.readDocument(text.toByteArray())) }) { result ->
+            val answer = result.getOrNull()
+            val servers = Store.serversIn(answer?.optJSONArray("servers") ?: JSONArray())
+            if (servers.isEmpty()) {
+                val problem = answer?.optString("problem").orEmpty()
+                return@background done(null, if (problem.isEmpty()) "Это не похоже на ссылку подписки или ключ сервера. Скопируйте её целиком." else "Не получилось прочитать: $problem")
+            }
+            val item = Store.byHand()
+            val all = item.servers + servers.filter { new -> item.servers.none { it.key == new.key } }
+            if (all.size == item.servers.size) return@background done(item, "Эти серверы уже есть в списке.")
+            Store.replaceServers(item, all)
+            Store.current = item.id
+            Store.save()
+            done(item, null)
+        }
+
+    /** [name] is what the user has written, [offered] stands in the link. */
+    private fun subscribe(address: String, name: String, offered: String, hwid: Boolean, done: (Subscription?, String?) -> Unit) {
         val known = Store.subscriptions.firstOrNull { it.url == address }
         val item = known ?: Store.newSubscription().apply {
             url = address
             this.hwid = hwid
-            this.name = name.ifEmpty { hostOf(address) }
+            this.name = name.ifEmpty { offered }.ifEmpty { hostOf(address) }
             isNamed = name.isNotEmpty()
         }
         load(item) { problem ->
@@ -102,20 +167,6 @@ object Refresh {
     }
 
     private fun hostOf(address: String) = address.substringAfter("://").substringBefore('/').substringBefore(':')
-
-    /** The address of the subscription in a text, also inside a link of our own: fenosa://addsub/…. */
-    fun subscriptionIn(text: String): String? {
-        var link = text.trim()
-        if ('\n' in link) return null
-        if (link.startsWith("fenosa://addsub/", true)) {
-            link = link.substring("fenosa://addsub/".length)
-            if (!link.startsWith("http", true)) link = runCatching {
-                String(android.util.Base64.decode(link.substringBefore('?').replace('-', '+').replace('_', '/'), android.util.Base64.DEFAULT)).trim()
-            }.getOrDefault("")
-        }
-        val isWeb = link.startsWith("https://", true) || link.startsWith("http://", true)
-        return link.takeIf { isWeb && ' ' !in it && it.substringAfter("://").isNotEmpty() }
-    }
 }
 
 /** Updates the subscriptions in the background, when Android finds it convenient. */
@@ -202,6 +253,8 @@ object Measure {
             waiting.clear()
             Store.save()
             news.tell()
+            val measured = servers.map { it.key }.toSet()
+            for (item in Store.subscriptions.toList()) Refresh.tryOtherWords(item, item.servers.filter { it.key in measured && Store.ms[it.key] == 0 })
         }
     }
 }

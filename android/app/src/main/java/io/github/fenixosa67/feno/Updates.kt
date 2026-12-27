@@ -158,7 +158,7 @@ object Updates {
 
     private val notes get() = Core.app.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
 
-    private fun note(title: String, text: String) {
+    private fun note(title: String, text: String, action: PendingIntent = Tunnel.window(Core.app)) {
         val builder = if (Build.VERSION.SDK_INT >= 26) {
             notes.createNotificationChannel(NotificationChannel("updates", "Обновления", NotificationManager.IMPORTANCE_DEFAULT))
             Notification.Builder(Core.app, "updates")
@@ -166,8 +166,18 @@ object Updates {
             @Suppress("DEPRECATION") Notification.Builder(Core.app)
         }
         builder.setSmallIcon(R.drawable.ic_feno).setColor(0xff114fda.toInt()).setContentTitle(title).setContentText(text)
-            .setStyle(Notification.BigTextStyle().bigText(text)).setContentIntent(Tunnel.window(Core.app)).setAutoCancel(true)
+            .setStyle(Notification.BigTextStyle().bigText(text)).setContentIntent(action).setAutoCancel(true)
         runCatching { notes.notify(NOTE, builder.build()) }
+    }
+
+    /** Android wants to ask the user. Its question may come up only while Feno is in sight; otherwise a notification leads there. */
+    fun ask(question: Intent) {
+        val main = screen
+        if (main != null && runCatching { main.startActivity(question) }.isSuccess) return
+        later(0L) // so that Feno offers it again if the notification gets lost
+        val flags = PendingIntent.FLAG_UPDATE_CURRENT or if (Build.VERSION.SDK_INT >= 23) PendingIntent.FLAG_IMMUTABLE else 0
+        val action = PendingIntent.getActivity(Core.app, 3, question.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), flags)
+        note("Обновление Feno загружено", "Нажмите, чтобы установить.", action)
     }
 
     /** Android closes an app to update it, and does not open it again. */
@@ -227,7 +237,7 @@ class InstallResult : BroadcastReceiver() {
             PackageInstaller.STATUS_PENDING_USER_ACTION -> {
                 @Suppress("DEPRECATION")
                 val question = intent.getParcelableExtra<Intent>(Intent.EXTRA_INTENT) ?: return
-                runCatching { context.startActivity(question.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+                Updates.ask(question)
             }
             PackageInstaller.STATUS_SUCCESS, PackageInstaller.STATUS_FAILURE_ABORTED -> {}
             else -> android.widget.Toast.makeText(context, "Android не установил обновление. Скачайте новую версию с GitHub вручную.", android.widget.Toast.LENGTH_LONG).show()

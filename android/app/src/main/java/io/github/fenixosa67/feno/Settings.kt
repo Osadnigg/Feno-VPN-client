@@ -4,6 +4,7 @@ package io.github.fenixosa67.feno
 import android.annotation.SuppressLint
 import android.content.Intent
 import android.graphics.Color
+import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import android.view.Gravity
@@ -152,26 +153,10 @@ class SettingsPage(activity: MainActivity) : Page(activity) {
         val main = this@SettingsPage.activity
         say("Копия пригодится при переезде на другой телефон. В ней лежат ключи серверов, поэтому никому её не отправляйте.")
         choice(Glyph.ArrowDown, "Сохранить копию…") {
-            main.newFile("Feno ${SimpleDateFormat("yyyy-MM-dd", Locale.ROOT).format(Date())}.json") { place ->
-                val copy = Store.backup()
-                Core.background({ main.contentResolver.openOutputStream(place)!!.use { it.write(copy.toByteArray()) } }) { result ->
-                    main.say(if (result.isSuccess) "Копия сохранена." else "Не удалось сохранить копию.")
-                }
-            }
+            main.newFile("Feno ${SimpleDateFormat("yyyy-MM-dd", Locale.ROOT).format(Date())}.json")
         }
         choice(Glyph.ArrowUp, "Восстановить из файла…") {
-            main.openFile { place ->
-                Core.background({ main.contentResolver.openInputStream(place)!!.use { String(it.readBytes()) } }) { result ->
-                    val copy = result.getOrNull() ?: return@background main.say("Не удалось прочитать файл.")
-                    ask(main, "Восстановить из копии?", "Подписки, списки и настройки из файла заменят те, что есть сейчас. VPN отключится.", "Восстановить") {
-                        Tunnel.stop(main)
-                        val done = runCatching { Store.restore(copy) }.isSuccess
-                        main.say(if (done) "Готово." else "Это не копия Feno.")
-                        RefreshJob.plan(main)
-                        main.rebuild()
-                    }
-                }
-            }
+            main.openFile(FileFor.Restoring)
         }
         show()
     }
@@ -193,9 +178,26 @@ class SettingsPage(activity: MainActivity) : Page(activity) {
         )
         show()
     }
-
-    private fun ask(main: MainActivity, title: String, text: String, yes: String, action: () -> Unit) = Sheet.ask(main, title, text, yes, action = action).let {}
 }
+
+fun saveCopy(main: MainActivity, place: Uri) {
+    val copy = Store.backup()
+    Core.background({ main.contentResolver.openOutputStream(place)!!.use { it.write(copy.toByteArray()) } }) { result ->
+        main.say(if (result.isSuccess) "Копия сохранена." else "Не удалось сохранить копию.")
+    }
+}
+
+fun restoreCopy(main: MainActivity, place: Uri) =
+    Core.background({ main.contentResolver.openInputStream(place)!!.use { String(it.readBytes()) } }) { result ->
+        val copy = result.getOrNull() ?: return@background main.say("Не удалось прочитать файл.")
+        Sheet.ask(main, "Восстановить из копии?", "Подписки, списки и настройки из файла заменят те, что есть сейчас. VPN отключится.", "Восстановить") {
+            Tunnel.stop(main)
+            val done = runCatching { Store.restore(copy) }.isSuccess
+            main.say(if (done) "Готово." else "Это не копия Feno.")
+            RefreshJob.plan(main)
+            main.rebuild()
+        }
+    }
 
 /** Who goes where and which way, as the engine sees it now. */
 @SuppressLint("ViewConstructor")
@@ -210,6 +212,7 @@ class JournalSheet(main: MainActivity) : Sheet(main, "Куда идёт траф
     }
     private val clock = object : Runnable {
         override fun run() {
+            if (activity.isDestroyed) return // nobody has closed the panel then
             Core.background({ JSONArray(Core.engine.connections()).objects() }) { result ->
                 lines = result.getOrDefault(emptyList())
                 status.text = when {

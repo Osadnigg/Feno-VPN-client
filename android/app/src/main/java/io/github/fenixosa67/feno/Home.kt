@@ -10,6 +10,7 @@ import android.graphics.Paint
 import android.graphics.RadialGradient
 import android.graphics.RectF
 import android.graphics.Shader
+import android.net.Uri
 import android.os.SystemClock
 import android.text.TextUtils
 import android.view.Gravity
@@ -612,7 +613,10 @@ class AddSheet(private val main: MainActivity, text: String = "", isForeign: Boo
         problem.visibility = View.GONE
     }
 
-    private fun fromFile() = main.openFile { place ->
+    private fun fromFile() = main.openFile(FileFor.Adding, ::read)
+
+    /** Takes the text of a file. */
+    fun read(place: Uri) {
         Core.background({ main.contentResolver.openInputStream(place)!!.use { stream -> String(stream.readBytes().also { require(it.size < 4_000_000) }) } }) { result ->
             result.onSuccess { field.setText(it) }.onFailure { wrong("Не удалось прочитать файл.") }
         }

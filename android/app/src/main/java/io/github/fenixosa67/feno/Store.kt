@@ -14,6 +14,9 @@ class Server(val json: JSONObject) {
     val type: String = json.optString("type")
     private val place = "$type|${json.optString("address")}|${json.optInt("port")}"
 
+    /** These are the words that the provider has for the server in another app: see [Refresh.words]. */
+    val isInOtherWords = json.optString("from").isNotEmpty()
+
     /** The same server after an update of the subscription has the same key. */
     var key = "$place|$fullName"
     val flag: String by lazy { Flags.of(fullName) }
@@ -41,6 +44,7 @@ class Subscription(val id: Int) {
     var updated = 0L // milliseconds
     var readBy = "" // the version of Feno that has read it; a newer one can understand more of the same answer
     var routing: JSONObject? = null
+    var hasOtherWords = false // the provider describes servers to other apps in another way
     var servers: List<Server> = emptyList()
     val favourites = LinkedHashSet<String>()
 
@@ -172,6 +176,7 @@ object Store {
                 updated = item.optLong("updated")
                 readBy = item.optString("readBy")
                 routing = item.optJSONObject("routing")
+                hasOtherWords = item.optBoolean("otherWords")
                 favourites += item.strings("favourites")
             }
         }
@@ -210,7 +215,7 @@ object Store {
             JSONObject().put("id", it.id).put("name", it.name).put("named", it.isNamed).put("url", it.url).put("hwid", it.hwid).put("auto", it.auto)
                 .put("up", it.up).put("down", it.down).put("total", it.total).put("expires", it.expires).put("interval", it.interval)
                 .put("site", it.site).put("support", it.support).put("announce", it.announce).put("updated", it.updated).put("readBy", it.readBy)
-                .put("routing", it.routing).put("favourites", JSONArray(it.favourites))
+                .put("routing", it.routing).put("otherWords", it.hasOtherWords).put("favourites", JSONArray(it.favourites))
         }))
         put("current", current).put("selected", selected.orEmpty()).put("selectedFrom", selectedFrom)
         put("ms", JSONObject(ms as Map<*, *>))
@@ -262,16 +267,26 @@ object Store {
         save()
     }
 
-    /** New servers of the subscription. What the user has chosen moves to the server at the same address, or of the same name. */
-    fun replaceServers(item: Subscription, servers: List<Server>) {
+    /**
+     * New servers of the subscription. What the user has chosen moves to the server at the same address, or of the same name. The server of a
+     * running connection stays even if the provider has none like it any more: the connection goes on until the user ends it.
+     */
+    fun replaceServers(item: Subscription, fresh: List<Server>) {
         val old = item.servers
+        var servers = fresh
         fun next(key: String): String? {
             if (servers.any { it.key == key }) return key
             val before = old.firstOrNull { it.key == key } ?: return null
             return (servers.filter { it.isAt(before) }.singleOrNull() ?: servers.filter { it.name == before.name }.singleOrNull())?.key
         }
+        if (selectedFrom == item.id) {
+            val now = item.server(selected)
+            if (now != null && next(now.key) == null && Link.from == item.id && !Link.isOff) {
+                servers = fresh.toMutableList().apply { add(minOf(old.indexOf(now), size), now) }
+            }
+            selected = selected?.let { next(it) }
+        }
         val favourites = item.favourites.mapNotNull(::next)
-        if (selectedFrom == item.id) selected = selected?.let { next(it) }
         for (server in old) if (servers.none { it.key == server.key }) {
             val measured = ms.remove(server.key)
             next(server.key)?.let { key -> measured?.let { ms.putIfMissing(key, it) } }

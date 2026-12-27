@@ -32,6 +32,8 @@ abstract class Page(val activity: MainActivity) {
     open fun disappear() {}
 }
 
+enum class FileFor { Adding, Saving, Restoring }
+
 class MainActivity : Activity() {
     private lateinit var kit: Kit
     private lateinit var stage: FrameLayout
@@ -40,11 +42,13 @@ class MainActivity : Activity() {
     private var place = 0
     private var isVisible = false
     private val refresh: () -> Unit = { if (isVisible) pages[place]?.refresh() }
-    private var opened: ((Uri) -> Unit)? = null
+    private var wanted: FileFor? = null // what the file is for that the user is choosing
+    private var opened: ((Uri) -> Unit)? = null // and who waits for it
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
         place = state?.getInt("place") ?: 0
+        wanted = state?.getString("file")?.let { name -> FileFor.values().firstOrNull { it.name == name } }
         build()
         Link.news.listen(refresh)
         Refresh.news.listen(refresh)
@@ -79,6 +83,7 @@ class MainActivity : Activity() {
     override fun onSaveInstanceState(state: Bundle) {
         super.onSaveInstanceState(state)
         state.putInt("place", place)
+        state.putString("file", wanted?.name)
     }
 
     override fun onStart() {
@@ -213,12 +218,14 @@ class MainActivity : Activity() {
 
     // ---- files
 
-    fun openFile(done: (Uri) -> Unit) = ask(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), done)
+    fun openFile(purpose: FileFor, done: ((Uri) -> Unit)? = null) =
+        ask(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), purpose, done)
 
-    fun newFile(name: String, done: (Uri) -> Unit) =
-        ask(Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("application/json").putExtra(Intent.EXTRA_TITLE, name), done)
+    fun newFile(name: String) =
+        ask(Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("application/json").putExtra(Intent.EXTRA_TITLE, name), FileFor.Saving, null)
 
-    private fun ask(intent: Intent, done: (Uri) -> Unit) {
+    private fun ask(intent: Intent, purpose: FileFor, done: ((Uri) -> Unit)?) {
+        wanted = purpose
         opened = done
         @Suppress("DEPRECATION")
         runCatching { startActivityForResult(intent, ASK_FILE) }.onFailure { say("На телефоне нет приложения для работы с файлами.") }
@@ -228,7 +235,21 @@ class MainActivity : Activity() {
     override fun onActivityResult(request: Int, result: Int, data: Intent?) {
         when (request) {
             ASK_VPN -> if (result == RESULT_OK) start() else Link.set(Phase.Failed, "Без разрешения на VPN подключиться нельзя.")
-            ASK_FILE -> if (result == RESULT_OK) data?.data?.let { opened?.invoke(it) }
+            ASK_FILE -> {
+                val file = data?.data.takeIf { result == RESULT_OK }
+                val done = opened
+                val purpose = wanted
+                opened = null
+                wanted = null
+                if (file == null) return
+                // While the user was choosing, Android may have made this screen anew, and nobody waits any more.
+                if (done != null) done(file) else when (purpose) {
+                    FileFor.Adding -> AddSheet(this).apply { show() }.read(file)
+                    FileFor.Saving -> saveCopy(this, file)
+                    FileFor.Restoring -> restoreCopy(this, file)
+                    null -> {}
+                }
+            }
         }
     }
 

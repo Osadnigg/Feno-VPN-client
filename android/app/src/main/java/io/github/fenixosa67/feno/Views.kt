@@ -580,11 +580,19 @@ open class Sheet(val activity: Activity, title: String) : Dialog(activity, R.sty
             setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE or WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN)
             dress(kit.colors, Color.TRANSPARENT, kit.colors.surface)
         }
-        if (activity.isFinishing) return
+        if (activity.isFinishing || activity.isDestroyed) return
         super.show()
         if (!motionAllowed()) return
         content.translationY = kit.dp(24).toFloat()
         content.animate().translationY(0f).setDuration(160).start()
+    }
+
+    /** The answer to something slow may come when Android has already taken the screen away, for instance to draw it in other colours. */
+    override fun dismiss() {
+        try {
+            super.dismiss()
+        } catch (_: IllegalArgumentException) {
+        }
     }
 
     /** One line of a menu. */

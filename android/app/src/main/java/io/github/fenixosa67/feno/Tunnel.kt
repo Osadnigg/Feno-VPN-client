@@ -130,8 +130,14 @@ class Tunnel : VpnService() {
         if (attempt == 1) {
             Link.set(Phase.Silent)
             show()
+            // An update may have brought other settings for this server, or its provider may have other words for it.
+            val from = Store.subscription(Link.from)
+            val server = Store.selectedServer()
+            if (Refresh.isServerNew()) apply() else if (from != null && server != null) Refresh.tryOtherWords(from, listOf(server))
         }
-        if (attempt < 30) Core.main.postDelayed({ if (mine == round && Link.isUp) check(mine, attempt + 1) }, if (attempt < 2) 500L else 10_000L)
+        // As long as it takes: without an answer the screen would say for ever that the server is silent.
+        val pause = if (attempt < 2) 500L else if (attempt < 30) 10_000L else 60_000L
+        Core.main.postDelayed({ if (mine == round && Link.isUp) check(mine, attempt + 1) }, pause)
     }
 
     private fun readable(error: Throwable): String {
