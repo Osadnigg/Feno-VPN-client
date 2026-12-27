@@ -158,6 +158,12 @@ namespace Fenosa {
             emit shieldChanged();
             emit statusChanged();
         });
+        // The mode that has made Feno ask for the rights. It needs the new core, which has them.
+        connect(events, &Engine::EngineEvents::coreRightsGiven, this, [this] { m_hasNewRights = m_modeAfterRights && !m_modeWaits.hasExpired(); });
+        connect(Engine::host()->supervisor(), &Engine::CoreSupervisor::rpcConnected, this, [this] {
+            if (!std::exchange(m_hasNewRights, false)) return;
+            if (const auto mode = std::exchange(m_modeAfterRights, std::nullopt)) setMode(*mode);
+        }, Qt::QueuedConnection);
         connect(Sys::KillSwitch::instance(), &Sys::KillSwitch::stateChanged, this, [this] {
             emit shieldChanged();
             emit statusChanged();
@@ -595,6 +601,7 @@ namespace Fenosa {
             bool ok = false;
             const auto reply = API::defaultClient->Test(&ok, req);
             int ms = ok && !reply.results.empty() ? reply.results[0].latency_ms.value() : 0;
+            const bool isServerSilent = ms <= 0;
             // Testing the outbound alone misses broken proxy configuration and a dead local port.
             if (proxy && ms > 0) {
                 if (setup != Setup::Applied) ms = 0;
@@ -608,7 +615,7 @@ namespace Fenosa {
                     if (!response.error.isEmpty() || response.status < 200 || response.status >= 400) ms = 0;
                 }
             }
-            runOnUiThread([this, guard, token, ms, proxy] {
+            runOnUiThread([this, guard, token, ms, proxy, isServerSilent] {
                 if (!guard || token != m_probe || !m_wasOn) return;
                 int next = 0;
                 if (ms > 0) {
@@ -619,6 +626,7 @@ namespace Fenosa {
                 } else {
                     // Ignore a single transient failure. Never claim a successful initial connection.
                     if (++m_probeTries >= 2) m_proof = Proof::Silent;
+                    if (m_probeTries == 3 && isServerSilent) ::Subscription::updater()->Silent(m_onId);
                     next = m_probeTries == 1 ? 750 : m_probeTries == 2 ? 3000 : 30000;
                 }
                 if (next) QTimer::singleShot(next, this, [this, token] {
@@ -724,8 +732,13 @@ namespace Fenosa {
         const Mode before = m_mode;
         // Stored first: the rights may come with a restart of the program, which then opens in the new mode.
         storeMode(mode);
+        m_modeAfterRights.reset();
         if (!applyMode(mode, true) && !settings().prepare_exit) {
             storeMode(before);
+            if (usesTun(mode)) { // the question about the rights may still be open
+                m_modeAfterRights = mode;
+                m_modeWaits.setRemainingTime(5 * 60 * 1000);
+            }
             emit notice(tr("Не удалось применить режим. Сохранены прежние настройки."), Tone::Bad);
         } else if (m_wasOn) {
             m_proof = Proof::Checking;
@@ -773,6 +786,7 @@ namespace Fenosa {
         if (answered + silent + offline == 0) emit notice(tr("Проверка не запустилась. Попробуйте ещё раз."), Tone::Bad);
         else if (offline > 0 && answered == 0) emit notice(tr("Похоже, нет интернета: проверить серверы не вышло."), Tone::Bad);
         else emit notice(tr("Ответили %1 из %2").arg(answered).arg(ids.size()), answered > 0 ? Tone::Good : Tone::Bad);
+        ::Subscription::updater()->Tested(QList<int>(fresh.begin(), fresh.end()));
     }
 
     void EngineBackend::stopTest() {

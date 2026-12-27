@@ -6,6 +6,7 @@
 #include "include/base/Log.h"
 #include "include/base/Threads.h"
 #include "include/base/UserLog.h"
+#include "include/engine/EngineEvents.h"
 #include "include/engine/EngineHost.h"
 #include "include/engine/app/ExitController.h"
 #include "include/engine/connection/ConnectionManager.h"
@@ -275,6 +276,7 @@ namespace Fenosa {
     }
 
     void Questions::rightsGiven() {
+        Engine::EngineEvents::CoreRightsGiven();
         restartCore();
         tell(QStringLiteral("rights"), tr("Права выданы"), tr("Теперь подключитесь ещё раз."));
     }

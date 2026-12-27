@@ -12,14 +12,22 @@ while kill -0 "$pid" 2>/dev/null; do
     sleep 1
 done
 if [ "$(uname)" = Darwin ]; then
+    # Whatever goes wrong, the program that was there comes back.
+    rollback() {
+        if [ -e previous.app ]; then
+            if [ -e "$target" ]; then mv "$target" failed.app; fi
+            mv previous.app "$target"
+        fi
+        /usr/bin/open "$target"
+        cd /
+        rm -r "$stage"
+    }
+    trap rollback EXIT
     /usr/bin/codesign --verify --deep --strict Feno.app
     mv "$target" previous.app
-    if ! mv Feno.app "$target" || ! /usr/bin/open "$target"; then
-        if [ -e "$target" ]; then mv "$target" failed.app; fi
-        mv previous.app "$target"
-        /usr/bin/open "$target"
-        exit 1
-    fi
+    mv Feno.app "$target"
+    /usr/bin/open "$target"
+    trap - EXIT
 else
     mkdir previous
     rollback() {

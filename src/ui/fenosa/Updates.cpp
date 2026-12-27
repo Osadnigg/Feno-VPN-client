@@ -14,6 +14,7 @@
 #include <QNetworkReply>
 #include <QProcess>
 #include <QProgressDialog>
+#include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QTimer>
 
@@ -70,6 +71,15 @@ namespace Fenosa {
             auto env = QProcessEnvironment::systemEnvironment();
             env.remove(QStringLiteral("PSModulePath"));
             return env;
+        }
+#endif
+
+#ifdef Q_OS_LINUX
+        // The program with its arguments, or empty. Not every system comes with unzip, and only these two keep the rights of the files.
+        QStringList unpacker() {
+            if (const auto unzip = QStandardPaths::findExecutable(QStringLiteral("unzip")); !unzip.isEmpty()) return {unzip, QStringLiteral("-q"), QStringLiteral("update.zip")};
+            if (const auto tar = QStandardPaths::findExecutable(QStringLiteral("bsdtar")); !tar.isEmpty()) return {tar, QStringLiteral("-xf"), QStringLiteral("update.zip")};
+            return {};
         }
 #endif
 
@@ -167,6 +177,12 @@ namespace Fenosa {
     }
 
     void Updates::download(const Release &release) {
+#ifdef Q_OS_LINUX
+        if (unpacker().isEmpty()) {
+            return tell(m_window, QStringLiteral("updates"), tr("Не удалось обновить Feno"),
+                        tr("Чтобы распаковать обновление, нужна программа unzip. Установите её и попробуйте ещё раз."));
+        }
+#endif
         setBusy(true);
         m_isInstalling = true;
         auto target = QCoreApplication::applicationDirPath();
@@ -228,7 +244,9 @@ namespace Fenosa {
 #elif defined(Q_OS_MACOS)
         process->start(QStringLiteral("/usr/bin/ditto"), {"-x", "-k", "update.zip", "."});
 #else
-        process->start(QStringLiteral("/usr/bin/unzip"), {"-q", "update.zip"});
+        auto command = unpacker();
+        const auto program = command.takeFirst();
+        process->start(program, command);
 #endif
     }
 

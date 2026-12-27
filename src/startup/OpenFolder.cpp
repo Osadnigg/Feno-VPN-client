@@ -120,9 +120,9 @@ namespace Fenosa {
         if (const auto problem = Sys::Hardening::closeToOtherUsers(folder.config); !problem.isEmpty()) {
             LOG_WARN(QStringLiteral("could not close the data folder to other accounts: %1").arg(problem));
         }
+#endif
         // Before anything goes online: a proxy left over from a crash leads nowhere.
         SystemProxy_RecoverAfterCrash();
-#endif
         removeFolder(QStringLiteral("temp"));
         fetchGeoListsFromUserFolder(folder);
         appStartEpoch = QDateTime::currentSecsSinceEpoch();

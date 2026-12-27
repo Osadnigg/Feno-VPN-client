@@ -1,11 +1,9 @@
 // FenOsa · 2026-12-23 · GPL-3.0
 #include "include/sys/SystemProxy.hpp"
 
-#include <QFile>
-#include <QJsonDocument>
-#include <QJsonObject>
+#include "include/sys/ProxyNote.h"
+
 #include <QMutex>
-#include <QSaveFile>
 #include <QStringList>
 
 #include <windows.h>
@@ -28,12 +26,16 @@ namespace {
     // The user's own ways to find a proxy: automatic detection, and a script. They are off while the proxy is ours.
     constexpr DWORD kUserFlags = PROXY_TYPE_AUTO_DETECT | PROXY_TYPE_AUTO_PROXY_URL;
 
-    constexpr char kNoteFile[] = "system-proxy.json";
-
     QMutex systemProxyMutex;
 
-    // The connections that send their traffic to us, and what the user had there before.
-    std::map<std::wstring, DWORD> proxiedConnections;
+    // What the user had before.
+    struct Before {
+        DWORD flags = 0; // the ways to find a proxy
+        QString server;  // a proxy that was on
+    };
+
+    // The connections that send their traffic to us.
+    std::map<std::wstring, Before> proxiedConnections;
 
     INTERNET_PER_CONN_OPTION_LISTW optionList(std::wstring &connection, std::span<ProxyOption> options) {
         INTERNET_PER_CONN_OPTION_LISTW list{};
@@ -62,15 +64,17 @@ namespace {
         return option;
     }
 
-    bool useProxy(const std::wstring &connection, std::wstring server) {
-        ProxyOption options[] = {flagsOption(PROXY_TYPE_DIRECT | PROXY_TYPE_PROXY), {}};
+    bool useProxy(const std::wstring &connection, std::wstring server, DWORD userFlags = 0) {
+        ProxyOption options[] = {flagsOption(PROXY_TYPE_DIRECT | PROXY_TYPE_PROXY | userFlags), {}};
         options[1].dwOption = INTERNET_PER_CONN_PROXY_SERVER;
         options[1].Value.pszValue = server.data();
         return writeOptions(connection, options);
     }
 
-    bool useNoProxy(const std::wstring &connection, DWORD userFlags) {
-        ProxyOption option = flagsOption(PROXY_TYPE_DIRECT | (userFlags & kUserFlags));
+    bool giveBack(const std::wstring &connection, const Before &before) {
+        const DWORD flags = before.flags & kUserFlags;
+        if (!before.server.isEmpty()) return useProxy(connection, before.server.toStdWString(), flags);
+        ProxyOption option = flagsOption(PROXY_TYPE_DIRECT | flags);
         return writeOptions(connection, {&option, 1});
     }
 
@@ -138,22 +142,14 @@ namespace {
         return text.replace(QStringLiteral("{port}"), QString::number(port));
     }
 
-    // The note for the next start, in case this process does not get to clear the setting.
     void writeNote(const QString &server) {
-        QJsonObject flags;
-        for (const auto &[connection, value] : proxiedConnections) flags[QString::fromStdWString(connection)] = qint64{value};
-        QSaveFile file{QString::fromLatin1(kNoteFile)};
-        if (!file.open(QIODevice::WriteOnly)) return;
-        file.write(QJsonDocument(QJsonObject{{QStringLiteral("server"), server}, {QStringLiteral("flags"), flags}}).toJson(QJsonDocument::Compact));
-        file.commit();
-    }
-
-    QJsonObject takeNote() {
-        QFile file{QString::fromLatin1(kNoteFile)};
-        if (!file.open(QIODevice::ReadOnly)) return {};
-        const auto note = QJsonDocument::fromJson(file.readAll()).object();
-        file.remove(); // closes it first
-        return note;
+        QJsonObject flags, servers;
+        for (const auto &[connection, before] : proxiedConnections) {
+            const auto name = QString::fromStdWString(connection);
+            flags[name] = qint64{before.flags};
+            if (!before.server.isEmpty()) servers[name] = before.server;
+        }
+        Sys::ProxyNote::write({{QStringLiteral("server"), server}, {QStringLiteral("flags"), flags}, {QStringLiteral("servers"), servers}});
     }
 }
 
@@ -163,8 +159,10 @@ QString SystemProxy_Apply(const QString &host, int port, const QString &windowsF
     const QString server = serverText(host, port, windowsFormat);
     const auto connections = allConnections(problems);
     for (const auto &connection : connections) {
-        // A connection that is ours already shows our flags, not the user's.
-        if (!proxiedConnections.contains(connection)) proxiedConnections[connection] = userFlagsOf(connection);
+        // A connection that is ours already shows our settings, not the user's.
+        if (proxiedConnections.contains(connection)) continue;
+        const auto proxy = proxyInUse(connection).value_or(QString());
+        proxiedConnections[connection] = {.flags = userFlagsOf(connection), .server = proxy == server ? QString() : proxy};
     }
     // First the note, then the change: the other way round, a crash between them would leave the setting behind for good.
     writeNote(server);
@@ -180,26 +178,26 @@ QString SystemProxy_Clear() {
     if (proxiedConnections.empty()) return {};
     QStringList problems;
     std::erase_if(proxiedConnections, [&problems](const auto &entry) {
-        if (useNoProxy(entry.first, entry.second)) return true;
+        if (giveBack(entry.first, entry.second)) return true;
         problems << refusedBy(entry.first);
         return false; // the next Clear tries again
     });
-    if (proxiedConnections.empty()) QFile::remove(QString::fromLatin1(kNoteFile));
+    if (proxiedConnections.empty()) Sys::ProxyNote::remove();
     announceProxy();
     return problems.join(QStringLiteral("; "));
 }
 
 void SystemProxy_RecoverAfterCrash() {
     const QMutexLocker lock(&systemProxyMutex);
-    const auto note = takeNote();
+    const auto note = Sys::ProxyNote::take();
     const QString server = note[QStringLiteral("server")].toString();
     if (server.isEmpty()) return;
-    const auto flags = note[QStringLiteral("flags")].toObject();
+    const auto flags = note[QStringLiteral("flags")].toObject(), servers = note[QStringLiteral("servers")].toObject();
     bool changed = false;
     for (auto it = flags.begin(); it != flags.end(); ++it) {
         const auto connection = it.key().toStdWString();
         if (proxyInUse(connection) != server) continue;
-        changed |= useNoProxy(connection, static_cast<DWORD>(it.value().toInteger()));
+        changed |= giveBack(connection, {.flags = static_cast<DWORD>(it.value().toInteger()), .server = servers[it.key()].toString()});
     }
     if (changed) announceProxy();
 }

@@ -252,6 +252,7 @@ namespace Engine {
         report(start.request, launched.outcome, launched.error);
         endStart();
         if (started) return;
+        if (launched.isStuck) m_core->resetCore();
         forgetRestartHints();
         if (start.request.interactive) tellWhyNotStarted(start, launched);
     }
@@ -471,15 +472,17 @@ namespace Engine {
             if (const auto profile = m_state->running()) {
                 LogForUser(">>>>>>>> " + EngineText::tr("Stopping profile %1").arg(profile->outbound->titleWithType()));
             }
-            if (!takeDown(options, [notice] { notice.dismiss(); })) {
-                LogForUser("<<<<<<<< " + EngineText::tr("Failed to stop, please restart the program."));
-            }
+            const bool isDown = takeDown(options, [notice] { notice.dismiss(); });
+            if (!isDown) LogForUser("<<<<<<<< " + EngineText::tr("Failed to stop, please restart the program."));
+            // A core that has not even answered would go on with the connection.
+            const bool isStuck = !isDown && !switching && API::defaultClient->IsConnected();
             Session::ClearRunning();
             m_stats->setOutboundNames({});
             m_state->clearRunning();
-            OrderedWork::OnMainThread([this, id, options, switching, notice] {
+            OrderedWork::OnMainThread([this, id, options, switching, notice, isStuck] {
                 notice.dismiss();
                 finishStop(id, options.manual, switching);
+                if (isStuck && !isEnding()) m_core->resetCore();
             });
         });
     }
@@ -490,6 +493,7 @@ namespace Engine {
             API::defaultClient->StopTests(&ok);
             if (!ok) LogForUser(QStringLiteral("Failed to stop profile tests!"));
         }
+        bool isDown = true;
         if (!options.crash) {
             const auto stopped = CoreRun::Stop(options.rpcTimeoutMs);
             runOnUiThread(answered); // before the message below: the notice would be on top of it
@@ -497,10 +501,11 @@ namespace Engine {
                 if (options.interactive) runOnUiThread([this, stopped] { m_policy->stopFailed(stopped.error); });
                 else LogForUser(EngineText::tr("Stop return error") + ": " + stopped.error);
             }
-            if (!stopped.ok) return false;
+            isDown = stopped.ok;
         }
+        // Also when the core is not there any more to answer: programs would be sent to a port where nobody is.
         if (Settings().spmode_system_proxy) m_applySystemProxy(false);
-        return true;
+        return isDown;
     }
 
     void ProfileRunner::finishStop(int profileId, bool manual, bool switching) {

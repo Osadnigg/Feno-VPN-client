@@ -100,7 +100,9 @@ namespace API {
     }
 
     QString Client::Start(bool *rpcOK, const libcore::LoadConfigReq &request) {
-        return askForError({"Start", rpcOK}, request, {});
+        // It may have to load lists of sites first.
+        constexpr int patienceMs = 60000;
+        return askForError({"Start", rpcOK, patienceMs}, request, {});
     }
 
     QString Client::Stop(bool *rpcOK, int timeoutMs) {

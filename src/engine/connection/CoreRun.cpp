@@ -79,7 +79,12 @@ namespace Engine::CoreRun {
 
         bool answered = false;
         const QString error = API::defaultClient->Start(&answered, requestFor(*launch.config));
-        if (!answered) return {StartOutcome::CoreUnavailable, {}};
+        if (!answered) {
+            // It may still be at it, and what comes up after all would run without anybody knowing. The core does one after the other.
+            constexpr int patienceMs = 10000;
+            const bool isStuck = API::defaultClient->IsConnected() && !Stop(patienceMs).ok && API::defaultClient->IsConnected();
+            return {StartOutcome::CoreUnavailable, {}, isStuck};
+        }
         if (error.isEmpty()) return {};
         if (AssetUpdates::HandleXrayGeoError(policy, error, launch.profile->outbound->titleWithType(), launch.interactive,
                                              launch.geoFilesInstalled)) {

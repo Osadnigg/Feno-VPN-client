@@ -38,7 +38,8 @@ namespace Engine {
         const auto change = [setup = m_setup, host = LocalNetwork::InboundConnectHost(), port = settings.inbound_socks_port,
                              format = settings.proxy_scheme] {
             // Switched off again before its turn came: a starting profile asks for the proxy too.
-            if (!Configs::Settings().spmode_system_proxy) return;
+            // And a start that goes on while the program ends must not leave it on.
+            if (!Configs::Settings().spmode_system_proxy || Configs::Settings().prepare_exit) return;
             const auto error = SystemProxy_Apply(host, port, format);
             setup->store(error.isEmpty() ? Setup::Applied : Setup::Failed);
             logProblem(error);

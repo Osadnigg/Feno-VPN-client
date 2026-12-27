@@ -4,10 +4,12 @@
 #include "include/engine/tests/TestObserver.h"
 #include "include/ui/fenosa/Backend.h"
 
+#include <QDeadlineTimer>
 #include <QMutex>
 #include <QSet>
 
 #include <atomic>
+#include <optional>
 
 namespace Stats {
     struct TrafficSample;
@@ -112,6 +114,9 @@ namespace Fenosa {
         int m_setupWaits = 0;
 
         Mode m_mode = Mode::WholePc;
+        std::optional<Mode> m_modeAfterRights; // wanted by the user, but the core has no rights for it yet
+        QDeadlineTimer m_modeWaits;            // as long as rights that come are most likely for that
+        bool m_hasNewRights = false;
         bool m_applyingMode = false;
         bool m_seenTun = false;
         bool m_seenProxy = false;

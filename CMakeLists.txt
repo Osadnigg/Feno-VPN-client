@@ -358,6 +358,7 @@ set(PROJECT_SOURCES
         include/sys/UrlScheme.hpp
         src/sys/UrlScheme.cpp
 
+        include/sys/ProxyNote.h
         include/sys/SystemProxy.hpp
 
 

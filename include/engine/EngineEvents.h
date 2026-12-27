@@ -34,6 +34,7 @@ namespace Engine {
         // --- The connection
         static void RoutingRestartNeeded() { emit instance()->routingRestartNeeded(); }
         static void ExtraCoreExited() { emit instance()->extraCoreExited(); }
+        static void CoreRightsGiven() { emit instance()->coreRightsGiven(); }
 
     signals:
         void subscriptionNewGroup(int groupId);
@@ -51,6 +52,7 @@ namespace Engine {
 
         void routingRestartNeeded(); // the routing profile in use is not the one that the connection was made with
         void extraCoreExited();
+        void coreRightsGiven(); // the user has made the core an administrator, and it is being started anew
 
     private:
         EngineEvents() = default;

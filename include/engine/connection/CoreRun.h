@@ -28,6 +28,7 @@ namespace Engine::CoreRun {
     struct Launched {
         StartOutcome outcome = StartOutcome::Started;
         QString error;
+        bool isStuck = false; // the core is there, but answers neither to the start nor to a stop after it
     };
 
     Launched Start(const Launch &launch, const PolicyRef &policy);

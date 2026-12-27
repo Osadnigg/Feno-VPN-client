@@ -4,6 +4,7 @@
 #include <QMutex>
 #include <QStandardPaths>
 
+#include "include/sys/ProxyNote.h"
 #include "include/sys/RunTool.h"
 
 // There is no one setting on Linux. GNOME's is written on every desktop, since GTK programs and Firefox read it everywhere; KDE has
@@ -12,6 +13,9 @@
 namespace {
     QMutex systemProxyMutex;
     bool systemProxyIsOurs = false;
+
+    // What the desktops had before, as their tools write it: {"gnome": {"mode": "'none'", …}, "kde": {"ProxyType": "0", …}}.
+    QJsonObject proxyBefore;
 
     struct ProxyCommand {
         QString program;
@@ -71,10 +75,70 @@ namespace {
         return commands;
     }
 
-    QList<ProxyCommand> commandsToClear(const ProxyTools &tools) {
+    constexpr const char *kGnomeKeys[] = {".http host", ".http port", ".https host", ".https port", ".ftp host", ".ftp port", ".socks host", ".socks port", " mode"};
+    constexpr const char *kKdeKeys[] = {"httpProxy", "httpsProxy", "ftpProxy", "socksProxy", "ProxyType"};
+
+    QString answerOf(const QString &program, const QStringList &arguments) {
+        QByteArray output;
+        return Sys::RunTool(program, arguments, program, &output).isEmpty() ? QString::fromUtf8(output).trimmed() : QString();
+    }
+
+    QJsonObject proxyNow(const ProxyTools &tools) {
+        QJsonObject gnome, kde;
+        if (!tools.gnome.isEmpty()) {
+            for (const auto *name : kGnomeKeys) {
+                const auto key = QString::fromLatin1(name);
+                const auto value = answerOf(tools.gnome, {QStringLiteral("get"), QStringLiteral("org.gnome.system.proxy") + key.section(u' ', 0, 0), key.section(u' ', 1)});
+                if (!value.isEmpty()) gnome.insert(key, value);
+            }
+        }
+        if (!tools.kde.isEmpty()) {
+            const auto reader = QString(tools.kde).replace(QStringLiteral("kwriteconfig"), QStringLiteral("kreadconfig"));
+            const QString file = QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation) + QStringLiteral("/kioslaverc");
+            for (const auto *name : kKdeKeys) {
+                const auto key = QString::fromLatin1(name);
+                kde.insert(key, answerOf(reader, {QStringLiteral("--file"), file, QStringLiteral("--group"), QStringLiteral("Proxy Settings"), QStringLiteral("--key"), key}));
+            }
+        }
+        return {{QStringLiteral("gnome"), gnome}, {QStringLiteral("kde"), kde}};
+    }
+
+    // Whether a desktop still has what commandsToSet() has written there.
+    bool isOurs(const QJsonObject &now, const QString &desktop, const QString &host, const QString &port) {
+        const auto values = now[desktop].toObject();
+        if (desktop == QLatin1String("kde")) {
+            const QString address = (host.contains(u':') ? u'[' + host + u']' : host) + u' ' + port;
+            return values[QStringLiteral("ProxyType")].toString() == QLatin1String("1") && values[QStringLiteral("httpProxy")].toString() == QStringLiteral("http://") + address;
+        }
+        return values[QStringLiteral(" mode")].toString() == QLatin1String("'manual'") && values[QStringLiteral(".http host")].toString() == u'\'' + host + u'\''
+               && values[QStringLiteral(".http port")].toString() == port;
+    }
+
+    // Without anything known from before it is no proxy at all.
+    QList<ProxyCommand> commandsToGiveBack(const ProxyTools &tools, const QJsonObject &before) {
         QList<ProxyCommand> commands;
-        if (!tools.gnome.isEmpty()) commands << gnomeSet(tools.gnome, {}, QStringLiteral("mode"), QStringLiteral("none"));
-        if (!tools.kde.isEmpty()) commands << kdeSet(tools.kde, QStringLiteral("ProxyType"), QStringLiteral("0")) << kdeReload();
+        if (!tools.gnome.isEmpty()) {
+            const auto values = before[QStringLiteral("gnome")].toObject();
+            for (const auto *name : kGnomeKeys) {
+                const auto key = QString::fromLatin1(name);
+                const bool isMode = key == QLatin1String(" mode");
+                const auto value = values[key].toString(isMode ? QStringLiteral("none") : QString());
+                if (!value.isEmpty()) commands << gnomeSet(tools.gnome, key.section(u' ', 0, 0), key.section(u' ', 1), value);
+            }
+        }
+        if (!tools.kde.isEmpty()) {
+            const auto values = before[QStringLiteral("kde")].toObject();
+            for (const auto *name : kKdeKeys) {
+                const auto key = QString::fromLatin1(name);
+                const auto value = values[key].toString();
+                if (key != QLatin1String("ProxyType")) {
+                    if (values.contains(key)) commands << kdeSet(tools.kde, key, value);
+                } else {
+                    commands << kdeSet(tools.kde, key, value.isEmpty() ? QStringLiteral("0") : value);
+                }
+            }
+            commands << kdeReload();
+        }
         return commands;
     }
 
@@ -90,8 +154,18 @@ namespace {
 
 QString SystemProxy_Apply(const QString &host, int port, const QString &) {
     const QMutexLocker lock(&systemProxyMutex);
-    const auto commands = commandsToSet(findProxyTools(), host, QString::number(port));
+    const auto tools = findProxyTools();
+    const auto number = QString::number(port);
+    const auto commands = commandsToSet(tools, host, number);
     if (commands.isEmpty()) return QStringLiteral("no proxy settings tool was found (gsettings, or kwriteconfig under KDE)");
+    if (!systemProxyIsOurs) {
+        proxyBefore = proxyNow(tools);
+        for (const auto &desktop : {QStringLiteral("gnome"), QStringLiteral("kde")}) {
+            if (isOurs(proxyBefore, desktop, host, number)) proxyBefore.remove(desktop); // left over from a crash
+        }
+    }
+    // First the note, then the change: the other way round, a crash between them would leave the setting behind for good.
+    Sys::ProxyNote::write({{QStringLiteral("host"), host}, {QStringLiteral("port"), number}, {QStringLiteral("before"), proxyBefore}});
     systemProxyIsOurs = true;
     return runAll(commands);
 }
@@ -99,7 +173,22 @@ QString SystemProxy_Apply(const QString &host, int port, const QString &) {
 QString SystemProxy_Clear() {
     const QMutexLocker lock(&systemProxyMutex);
     if (!systemProxyIsOurs) return {};
-    const auto problems = runAll(commandsToClear(findProxyTools()));
-    if (problems.isEmpty()) systemProxyIsOurs = false;
-    return problems;
+    const auto problems = runAll(commandsToGiveBack(findProxyTools(), proxyBefore));
+    if (!problems.isEmpty()) return problems;
+    systemProxyIsOurs = false;
+    proxyBefore = {};
+    Sys::ProxyNote::remove();
+    return {};
+}
+
+void SystemProxy_RecoverAfterCrash() {
+    const QMutexLocker lock(&systemProxyMutex);
+    const auto note = Sys::ProxyNote::take();
+    const auto host = note[QStringLiteral("host")].toString(), port = note[QStringLiteral("port")].toString();
+    if (host.isEmpty()) return;
+    auto tools = findProxyTools();
+    const auto now = proxyNow(tools);
+    if (!isOurs(now, QStringLiteral("gnome"), host, port)) tools.gnome.clear();
+    if (!isOurs(now, QStringLiteral("kde"), host, port)) tools.kde.clear();
+    runAll(commandsToGiveBack(tools, note[QStringLiteral("before")].toObject()));
 }
