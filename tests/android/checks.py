@@ -130,6 +130,7 @@ class Provider(http.server.ThreadingHTTPServer):
     def __init__(self, port):
         self.links, self.routing, self.asked, self.title = [], None, [], "Проверка"
         self.configs = None # whole configurations of Xray, which only Happ gets
+        self.is_picky = False # answers other apps than Feno with an error
         self.release, self.package, self.taken = None, None, [] # what stands for the latest release of GitHub: a version, a file, and who took what
         super().__init__(("127.0.0.1", port), ProviderHandler)
         threading.Thread(target=self.serve_forever, daemon=True).start()
@@ -140,6 +141,8 @@ class ProviderHandler(http.server.BaseHTTPRequestHandler):
         if self.path != "/sub":
             return self.release()
         self.server.asked.append(dict(self.headers))
+        if self.server.is_picky and not self.headers.get("User-Agent", "").startswith("FenOsa/"):
+            return self.send_error(502)
         self.send_response(200)
         self.send_header("profile-title", "base64:" + base64.b64encode(self.server.title.encode()).decode())
         self.send_header("subscription-userinfo", "upload=1073741824; download=5368709120; total=107374182400; expire=1893456000")
@@ -639,16 +642,19 @@ class Checks:
             raise Failed("; ".join(wrong))
 
     def auto(self):
-        """A server that chooses the best of many by itself: its link has one silent address, the whole choice comes for Happ alone."""
-        p, host, name, links = self.phone, self.options.host, "Лучший сервер", self.provider.links
+        """Servers that a provider describes better to other apps. One chooses the best of many by itself: its link has one silent address, the whole
+        choice comes for Happ alone. The other has a link that does not answer, and Feno finds out by itself that the words for Happ do."""
+        p, host, name, silent, links = self.phone, self.options.host, "Лучший сервер", "Тихий сервер", self.provider.links
         way = lambda n, port: {"tag": f"proxy-{n}", "protocol": "socks", "settings": {"servers": [{"address": host, "port": port}]}}
-        self.provider.links = [f"vless://{UUID}@{host}:9?type=tcp&security=reality&pbk=Z84J2IelR9ch3k8VtlVhhs5ycBUlXA7wHBWcBrjqnAw&sni=feno.test#🇪🇺 {name}"] + links
+        dead = f"vless://{UUID}@{host}:9?type=tcp&security=reality&pbk=Z84J2IelR9ch3k8VtlVhhs5ycBUlXA7wHBWcBrjqnAw&sni=feno.test"
+        self.provider.links = [f"{dead}#🇪🇺 {name}", f"{dead}#🇸🇪 {silent}"] + links
         self.provider.configs = [{
             "remarks": f"🇪🇺 {name}", "outbounds": [way(1, 9), way(2, 1080), {"tag": "direct", "protocol": "freedom"}],
             "routing": {"balancers": [{"tag": "best", "selector": ["proxy-"], "fallbackTag": "proxy-1", "strategy": {"type": "leastPing"}}],
                         "rules": [{"type": "field", "network": "tcp,udp", "balancerTag": "best"}]},
             "burstObservatory": {"subjectSelector": ["proxy-"], "pingConfig": {
-                "destination": "https://www.gstatic.com/generate_204", "interval": "1m", "timeout": "5s", "sampling": 1}}}]
+                "destination": "https://www.gstatic.com/generate_204", "interval": "1m", "timeout": "5s", "sampling": 1}}},
+            {"remarks": f"🇸🇪 {silent}", "outbounds": [way(1, 1080), {"tag": "direct", "protocol": "freedom"}]}]
         self.provider.asked.clear()
         try:
             p.open()
@@ -664,18 +670,38 @@ class Checks:
             p.shot("auto")
             if not re.search(r", \d+ мс", row["about"]):
                 raise Failed(f"no latency of the server that chooses by itself: {row['about']}")
+            self.answers(silent, "the words for Happ are tried without anybody asking")
+            # The provider does not tell them the next time: what works has to stay.
+            self.provider.is_picky = True
+            self.to_the_top()
+            p.tap("Обновить подписку", wait=5)
+            self.to_the_top()
+            p.tap("Проверить задержку", wait=3)
+            p.wait("Проверить задержку", 60)
+            self.answers(name, "the server that chooses by itself is still there")
+            self.answers(silent, "the words for Happ are still there")
+            self.provider.is_picky = False
             self.pick(name)
             time.sleep(3)
             self.goes("one", "example.com", "vpn")
             p.open()
             self.connected()
         finally:
-            self.provider.links, self.provider.configs = links, None
+            self.provider.links, self.provider.configs, self.provider.is_picky = links, None, False
             p.open()
             self.to_the_top()
             p.tap("Обновить подписку", wait=3)
             self.pick("Простой сервер")
             self.connected()
+
+    def answers(self, name, what, seconds=60):
+        """Waits until the list has a latency of this server."""
+        until = time.time() + seconds
+        while not re.search(r", \d+ мс", (row := self.seek(name))["about"]):
+            if time.time() > until:
+                self.phone.shot("silent")
+                raise Failed(f"{what}: {row['about']}")
+            time.sleep(2)
 
     def icon(self):
         """The icon among the apps of the phone is light or dark as the system is."""
