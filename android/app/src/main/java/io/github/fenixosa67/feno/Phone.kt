@@ -148,6 +148,9 @@ object Phone : Platform {
         return -1
     }
 
+    /** Without a network no server answers, and none of them is to blame. */
+    fun isOnline() = network() != null
+
     @Synchronized
     override fun watchNetwork(on: Boolean) {
         watch?.close()

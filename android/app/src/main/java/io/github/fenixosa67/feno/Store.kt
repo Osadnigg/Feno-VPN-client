@@ -44,7 +44,9 @@ class Subscription(val id: Int) {
     var updated = 0L // milliseconds
     var readBy = "" // the version of Feno that has read it; a newer one can understand more of the same answer
     var routing: JSONObject? = null
-    var hasOtherWords = false // the provider describes servers to other apps in another way
+
+    /** By the names of the servers: the words that they have not got, see [Refresh]. null: the provider has not told since Feno has started. */
+    var spares: HashMap<String, JSONObject>? = null
     var servers: List<Server> = emptyList()
     val favourites = LinkedHashSet<String>()
 
@@ -176,7 +178,6 @@ object Store {
                 updated = item.optLong("updated")
                 readBy = item.optString("readBy")
                 routing = item.optJSONObject("routing")
-                hasOtherWords = item.optBoolean("otherWords")
                 favourites += item.strings("favourites")
             }
         }
@@ -215,7 +216,7 @@ object Store {
             JSONObject().put("id", it.id).put("name", it.name).put("named", it.isNamed).put("url", it.url).put("hwid", it.hwid).put("auto", it.auto)
                 .put("up", it.up).put("down", it.down).put("total", it.total).put("expires", it.expires).put("interval", it.interval)
                 .put("site", it.site).put("support", it.support).put("announce", it.announce).put("updated", it.updated).put("readBy", it.readBy)
-                .put("routing", it.routing).put("otherWords", it.hasOtherWords).put("favourites", JSONArray(it.favourites))
+                .put("routing", it.routing).put("favourites", JSONArray(it.favourites))
         }))
         put("current", current).put("selected", selected.orEmpty()).put("selectedFrom", selectedFrom)
         put("ms", JSONObject(ms as Map<*, *>))
@@ -277,6 +278,8 @@ object Store {
         fun next(key: String): String? {
             if (servers.any { it.key == key }) return key
             val before = old.firstOrNull { it.key == key } ?: return null
+            // In other words the same server may be at another address, and at its own there may be a different one.
+            servers.singleOrNull { it.fullName == before.fullName && it.isInOtherWords != before.isInOtherWords }?.let { return it.key }
             return (servers.filter { it.isAt(before) }.singleOrNull() ?: servers.filter { it.name == before.name }.singleOrNull())?.key
         }
         if (selectedFrom == item.id) {

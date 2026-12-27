@@ -647,14 +647,16 @@ class Checks:
         p, host, name, silent, links = self.phone, self.options.host, "Лучший сервер", "Тихий сервер", self.provider.links
         way = lambda n, port: {"tag": f"proxy-{n}", "protocol": "socks", "settings": {"servers": [{"address": host, "port": port}]}}
         dead = f"vless://{UUID}@{host}:9?type=tcp&security=reality&pbk=Z84J2IelR9ch3k8VtlVhhs5ycBUlXA7wHBWcBrjqnAw&sni=feno.test"
-        self.provider.links = [f"{dead}#🇪🇺 {name}", f"{dead}#🇸🇪 {silent}"] + links
+        mute = "Немой сервер" # in both words
+        self.provider.links = [f"{dead}#🇪🇺 {name}", f"{dead}#🇸🇪 {silent}", f"{dead}#🇫🇮 {mute}"] + links
         self.provider.configs = [{
             "remarks": f"🇪🇺 {name}", "outbounds": [way(1, 9), way(2, 1080), {"tag": "direct", "protocol": "freedom"}],
             "routing": {"balancers": [{"tag": "best", "selector": ["proxy-"], "fallbackTag": "proxy-1", "strategy": {"type": "leastPing"}}],
                         "rules": [{"type": "field", "network": "tcp,udp", "balancerTag": "best"}]},
             "burstObservatory": {"subjectSelector": ["proxy-"], "pingConfig": {
                 "destination": "https://www.gstatic.com/generate_204", "interval": "1m", "timeout": "5s", "sampling": 1}}},
-            {"remarks": f"🇸🇪 {silent}", "outbounds": [way(1, 1080), {"tag": "direct", "protocol": "freedom"}]}]
+            {"remarks": f"🇸🇪 {silent}", "outbounds": [way(1, 1080), {"tag": "direct", "protocol": "freedom"}]},
+            {"remarks": f"🇫🇮 {mute}", "outbounds": [way(1, 9), {"tag": "direct", "protocol": "freedom"}]}]
         self.provider.asked.clear()
         try:
             p.open()
@@ -671,6 +673,7 @@ class Checks:
             if not re.search(r", \d+ мс", row["about"]):
                 raise Failed(f"no latency of the server that chooses by itself: {row['about']}")
             self.answers(silent, "the words for Happ are tried without anybody asking")
+            self.answers(mute, "a server that is silent in both words", says="нет ответа")
             # The provider does not tell them the next time: what works has to stay.
             self.provider.is_picky = True
             self.to_the_top()
@@ -694,10 +697,10 @@ class Checks:
             self.pick("Простой сервер")
             self.connected()
 
-    def answers(self, name, what, seconds=60):
+    def answers(self, name, what, seconds=60, says=r", \d+ мс"):
         """Waits until the list has a latency of this server."""
         until = time.time() + seconds
-        while not re.search(r", \d+ мс", (row := self.seek(name))["about"]):
+        while not re.search(says, (row := self.seek(name))["about"]):
             if time.time() > until:
                 self.phone.shot("silent")
                 raise Failed(f"{what}: {row['about']}")

@@ -7,6 +7,7 @@ import android.app.job.JobScheduler
 import android.app.job.JobService
 import android.content.ComponentName
 import android.content.Context
+import android.os.SystemClock
 import io.github.fenixosa67.feno.core.mobile.Mobile
 import io.github.fenixosa67.feno.core.mobile.ServerTest
 import io.github.fenixosa67.feno.core.mobile.TestListener
@@ -68,7 +69,7 @@ object Refresh {
         val before = item.servers.associate { it.fullName to it.isInOtherWords }
         Store.replaceServers(item, Store.serversIn(words(item, answer, silent)))
         val changed = item.servers.filter { before[it.fullName].let { was -> was != null && was != it.isInOtherWords } }
-        for (server in changed) Store.ms -= server.key // measured in the words from before
+        for (server in changed) begin(item, server)
         // The connection takes over new rules of the provider as it does the lists of the user. One that works is not ended for new settings of
         // its server: they are for the next time.
         if (Link.from == item.id && (isChanged || Link.phase != Phase.On && isServerNew())) Tunnel.apply()
@@ -81,34 +82,93 @@ object Refresh {
     /**
      * A provider may describe a server to other apps in other words: with all addresses instead of one, or with a certificate of its own. The core
      * asks for them and puts them beside those for Feno. A server keeps the words that it had until it does not answer; then it gets the others.
-     * If the provider does not tell them this time, what is known stays.
+     * If the provider does not tell them this time, what is known stays. The words not taken are kept as the spare ones.
      */
     private fun words(item: Subscription, answer: JSONObject, silent: Set<String>): JSONArray {
         val list = answer.optJSONArray("servers")?.objects() ?: emptyList()
         val isAlone = answer.optBoolean("isAlone")
         val saved = item.servers.groupBy { it.fullName }
         val fresh = list.groupBy { it.optString("name") }
-        item.hasOtherWords = list.any { it.has("other") } || isAlone && item.hasOtherWords
-        return JSONArray(list.map { server ->
+        val spares = HashMap<String, JSONObject>()
+        val chosen = list.map { server ->
             val other = server.remove("other") as? JSONObject
             val name = server.optString("name")
-            val old = saved[name]?.singleOrNull()?.takeIf { fresh[name]?.size == 1 } ?: return@map server
-            if (other == null) return@map if (isAlone && old.isInOtherWords) old.json else server
-            val isSilent = old.key in silent || Store.ms[old.key] == 0
-            // Not yet tried in other words: what comes first is the better choice.
-            if (!isSilent && !old.isInOtherWords) return@map server
-            listOf(server, other).first { it.optString("from").isNotEmpty() == (old.isInOtherWords != isSilent) }
-        })
+            if (fresh[name]?.size != 1) return@map server // nobody can tell which of them is meant
+            val old = saved[name]?.singleOrNull()
+            val choice = when {
+                other == null -> if (isAlone && old != null && old.isInOtherWords) old.json else server
+                // Not yet tried in other words: what comes first is the better choice.
+                old == null -> server
+                else -> {
+                    val isSilent = old.key in silent || Store.ms[old.key] == 0
+                    if (!isSilent && !old.isInOtherWords) server
+                    else listOf(server, other).first { it.optString("from").isNotEmpty() == (old.isInOtherWords != isSilent) }
+                }
+            }
+            (if (choice === server) other else server)?.let { spares[name] = it }
+            choice
+        }
+        if (!isAlone) item.spares = spares
+        else if (spares.isNotEmpty()) item.spares = (item.spares ?: HashMap()).apply { putAll(spares) }
+        return JSONArray(chosen)
     }
 
-    private val tried = HashMap<Int, Long>()
+    // ---- servers that do not answer
 
-    /** Some servers do not answer: tries the other words for them, if there are any. Not more often than once an hour. */
+    private val tried = HashMap<String, Long>()
+    private val onTrial = HashSet<String>() // have got other words, and have not been measured with them yet
+
+    private fun mark(item: Subscription, server: Server) = "${item.id}|${server.fullName}"
+
+    private fun begin(item: Subscription, server: Server) {
+        Store.ms -= server.key // measured in the words from before
+        tried[mark(item, server)] = SystemClock.elapsedRealtime()
+        onTrial += mark(item, server)
+    }
+
+    /** These servers do not answer: gives them the other words of the provider, which may have to be asked for them first. Each gets them once an hour. */
     fun tryOtherWords(item: Subscription, silent: List<Server>) {
-        val now = android.os.SystemClock.elapsedRealtime()
-        if (silent.isEmpty() || !item.hasOtherWords || isBusy(item) || now - (tried[item.id] ?: -HOUR) < HOUR) return
-        tried[item.id] = now
-        load(item, silent.map { it.key }.toSet()) { problem -> if (problem != null) tried -= item.id }
+        val now = SystemClock.elapsedRealtime()
+        val waiting = silent.filter { now - (tried[mark(item, it)] ?: -HOUR) >= HOUR }
+        if (waiting.isEmpty() || item.url.isEmpty() || isBusy(item) || !Phone.isOnline()) return
+        for (server in waiting) tried[mark(item, server)] = now
+        if (item.spares == null) {
+            return load(item, waiting.map { it.key }.toSet()) { problem -> if (problem != null) for (server in waiting) tried -= mark(item, server) }
+        }
+        val changed = exchange(item, waiting)
+        for (server in changed) begin(item, server)
+        news.tell()
+        Measure.run(changed)
+    }
+
+    /** Gives these servers the spare words, and keeps those that they had. Returns the servers that have changed. */
+    private fun exchange(item: Subscription, servers: List<Server>): List<Server> {
+        val spares = item.spares ?: return emptyList()
+        val changed = ArrayList<Server>()
+        val all = item.servers.map { server ->
+            val other = (if (server in servers) spares[server.fullName] else null) ?: return@map server
+            spares[server.fullName] = server.json
+            Server(other).also { changed += it }
+        }
+        if (changed.isEmpty()) return changed
+        Store.replaceServers(item, all)
+        if (Link.from == item.id && Link.phase != Phase.On && isServerNew()) Tunnel.apply()
+        return changed
+    }
+
+    /** After a check of these servers. One that is silent in the other words too gets back those that it had, and the other silent ones have their try. */
+    fun measured(item: Subscription, servers: List<Server>) {
+        val silent = servers.filter { Store.ms[it.key] == 0 }
+        if (silent.isNotEmpty() && !Phone.isOnline()) return
+        val tested = servers.filter { onTrial.remove(mark(item, it)) }
+        val failed = tested.filter { it in silent && !(Link.from == item.id && Link.phase == Phase.On && Link.server?.key == it.key) }
+        val returned = exchange(item, failed)
+        for (server in returned) Store.ms[server.key] = 0
+        if (returned.isNotEmpty()) {
+            Store.save()
+            news.tell()
+        }
+        tryOtherWords(item, silent - failed.toSet())
     }
 
     private const val HOUR = 3600_000L
@@ -222,6 +282,7 @@ object Measure {
         done = 0
         all = servers.size
         waiting += servers.map { it.key }
+        val heard = HashSet<String>()
         news.tell()
         val list = JSONArray(servers.map { it.json }).toString()
         // Many latency results can arrive within a single frame. Store each one immediately,
@@ -238,6 +299,7 @@ object Measure {
                     val key = servers[index].key
                     Store.ms[key] = ms
                     waiting -= key
+                    heard += key
                     done++
                     if (!pending) {
                         pending = true
@@ -253,8 +315,7 @@ object Measure {
             waiting.clear()
             Store.save()
             news.tell()
-            val measured = servers.map { it.key }.toSet()
-            for (item in Store.subscriptions.toList()) Refresh.tryOtherWords(item, item.servers.filter { it.key in measured && Store.ms[it.key] == 0 })
+            for (item in Store.subscriptions.toList()) Refresh.measured(item, item.servers.filter { it.key in heard })
         }
     }
 }
