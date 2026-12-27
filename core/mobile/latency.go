@@ -167,6 +167,9 @@ func (r *latencyRound) group(entries []*entry) {
 	}
 	bench := newBench(r.platform, servers, r.mozilla)
 	defer bench.close()
+	ask := func(i int, observers probe.Observers) (int32, error) {
+		return milliseconds(probe.BatchURLTest(r.ctx, bench.box, []string{strconv.Itoa(i)}, r.address, 1, r.timeout, observers)[0])
+	}
 	var wait sync.WaitGroup
 	for i, e := range entries {
 		r.slots <- struct{}{}
@@ -179,7 +182,11 @@ func (r *latencyRound) group(entries []*entry) {
 			if r.ctx.Err() != nil {
 				return
 			}
-			ms, err := milliseconds(probe.BatchURLTest(r.ctx, bench.box, []string{strconv.Itoa(i)}, r.address, 1, r.timeout, bench)[0])
+			ms, err := ask(i, bench)
+			if err != nil && r.ctx.Err() == nil && choosesItself(e.server) {
+				// By now its observatory has looked around, however slow the line is.
+				ms, err = ask(i, nil)
+			}
 			if err != nil && r.keep(e, err) {
 				return
 			}

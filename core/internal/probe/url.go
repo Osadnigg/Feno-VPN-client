@@ -25,8 +25,8 @@ const (
 	warmRequests = 3
 	warmTime     = 500 * time.Millisecond
 
-	// askAgainAfter is the pause before a balancer that has just woken and refuses is asked again.
-	askAgainAfter = 300 * time.Millisecond
+	// askAgainAfter is the pause before a balancer that has just woken and does not answer is asked again.
+	askAgainAfter = 700 * time.Millisecond
 )
 
 // URLReporter holds the results of BatchURLTest that the window has not fetched.
@@ -123,19 +123,52 @@ func (t urlTest) ask(ctx context.Context, exit *exit) (time.Duration, error) {
 	return took, nil
 }
 
-// measureAwake asks again while there is time. Over a slow line an observatory with dozens of servers knows none of them yet when it counts as
-// awake, and until then its balancer has only the fallback, which may refuse at once.
+// measureAwake asks again while there is time, and takes the first answer. Over a slow line an observatory with dozens of servers knows none of
+// them yet when it counts as awake. Until then its balancer has only the fallback, which may refuse at once or keep a request waiting for ever,
+// and only a new connection gets the server that has been found in the meantime.
 func (t urlTest) measureAwake(ctx context.Context, exit *exit, timeout time.Duration) (time.Duration, error) {
-	begin := time.Now()
-	for {
-		took, err := t.measure(ctx, exit, timeout)
-		if err == nil || time.Since(begin)+askAgainAfter >= timeout {
-			return took, err
+	type answer struct {
+		took time.Duration
+		err  error
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	end := time.Now().Add(timeout)
+	answers, asked := make(chan answer), 0
+	ask := func() {
+		asked++
+		go func() {
+			took, err := t.measure(ctx, exit, time.Until(end))
+			answers <- answer{took, err}
+		}()
+	}
+	defer func() { // nobody may use the exit after this
+		cancel()
+		for ; asked > 0; asked-- {
+			<-answers
 		}
+	}()
+	again := time.NewTicker(askAgainAfter)
+	defer again.Stop()
+	var problem error
+	for ask(); ; {
 		select {
-		case <-ctx.Done():
-			return 0, ctx.Err()
-		case <-time.After(askAgainAfter):
+		case got := <-answers:
+			asked--
+			if got.err == nil {
+				return got.took, nil
+			}
+			if problem == nil {
+				problem = got.err
+			}
+			if asked == 0 && (ctx.Err() != nil || time.Until(end) < askAgainAfter) {
+				return 0, problem
+			}
+		case <-again.C:
+			if ctx.Err() == nil && time.Until(end) > shortWait {
+				ask()
+			} else if asked == 0 {
+				return 0, problem
+			}
 		}
 	}
 }

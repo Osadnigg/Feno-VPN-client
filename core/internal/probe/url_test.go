@@ -166,20 +166,28 @@ func TestURLTestAsksAgain(t *testing.T) {
 	for _, test := range []struct {
 		name   string
 		after  time.Duration
+		hangs  bool // the fallback says nothing instead of refusing
 		wanted bool
-	}{{"soon", 700 * time.Millisecond, true}, {"too late", time.Hour, false}} {
+	}{
+		{"soon", 700 * time.Millisecond, false, true}, {"too late", time.Hour, false, false},
+		{"soon, and the fallback hangs", 700 * time.Millisecond, true, true}, {"too late, and the fallback hangs", time.Hour, true, false},
+	} {
 		var known atomic.Int64
 		known.Store(int64(time.Hour))
 		begin := time.Now()
 		box := newTestBox(&outbound{tag: "exit", dial: func(ctx context.Context, network string, to M.Socksaddr) (net.Conn, error) {
 			if time.Since(begin) < time.Duration(known.Load()) {
+				if test.hangs {
+					<-ctx.Done()
+					return nil, ctx.Err()
+				}
 				return nil, errors.New("refused")
 			}
 			return world.dial(ctx, network, to)
 		}})
 		asleep := &observers{blind: map[string]bool{"exit": true}, found: true, wake: func() { known.Store(int64(time.Since(begin) + test.after)) }}
 		result := BatchURLTest(t.Context(), box, []string{"exit"}, "http://a.fenosa-test.com/", 1, timeout, asleep)[0]
-		if took := time.Since(begin); (result.Error == nil) != test.wanted || asleep.wakes.Load() != 1 || took > timeout {
+		if took := time.Since(begin); (result.Error == nil) != test.wanted || asleep.wakes.Load() != 1 || took > timeout+300*time.Millisecond {
 			t.Errorf("%s: %v after %v, woken %d times", test.name, result.Error, took, asleep.wakes.Load())
 		}
 	}
