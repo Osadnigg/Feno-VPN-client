@@ -63,6 +63,16 @@ namespace Fenosa {
             return reply;
         }
 
+#ifdef Q_OS_WIN
+        // For Windows PowerShell 5.1. A Feno started from PowerShell 7 has inherited its PSModulePath, and 5.1 would load modules from
+        // there that it cannot run. Without the variable it takes its own.
+        QProcessEnvironment shellEnvironment() {
+            auto env = QProcessEnvironment::systemEnvironment();
+            env.remove(QStringLiteral("PSModulePath"));
+            return env;
+        }
+#endif
+
 #ifdef Q_OS_UNIX
         // The rights of an administrator belong to the file of the core, and the update brings another file. The core that has them
         // passes them on, once it has seen the signature of the release. See core/internal/renewal.
@@ -212,6 +222,7 @@ namespace Fenosa {
             install(stage, target, process->program());
         });
 #if defined(Q_OS_WIN)
+        process->setProcessEnvironment(shellEnvironment());
         process->start(qEnvironmentVariable("SystemRoot") + QStringLiteral("/System32/WindowsPowerShell/v1.0/powershell.exe"),
                        {"-NoProfile", "-NonInteractive", "-Command", "Expand-Archive -LiteralPath update.zip -DestinationPath . -ErrorAction Stop"});
 #elif defined(Q_OS_MACOS)
@@ -228,7 +239,7 @@ namespace Fenosa {
         const auto pid = QString::number(QCoreApplication::applicationPid());
 #ifdef Q_OS_WIN
         if (!QFile::exists(stage->filePath("Feno/Feno.exe")) || !QFile::exists(stage->filePath("Feno/FenoCore.exe"))) return failed();
-        auto env = QProcessEnvironment::systemEnvironment();
+        auto env = shellEnvironment();
         env.insert("FENOSA_PID", pid);
         helper.setProcessEnvironment(env);
         QFile script(":/fenosa/update.ps1");
