@@ -266,16 +266,22 @@ object Measure {
     var all = 0
         private set
     private val waiting = HashSet<String>()
+    private val later = ArrayList<Server>() // for the next test
     private var test: ServerTest? = null
 
     fun isWaiting(server: Server) = server.key in waiting
 
     fun cancel() {
+        later.clear()
         test?.cancel()
     }
 
     fun run(servers: List<Server>) {
-        if (isRunning || servers.isEmpty()) return
+        if (servers.isEmpty()) return
+        if (isRunning) {
+            later += servers
+            return
+        }
         val mine = ServerTest()
         test = mine
         isRunning = true
@@ -308,14 +314,18 @@ object Measure {
                 }
             }
         }
-        Core.background({ mine.latency(Phone, list, Core.TEST_ADDRESS, 5000, Core.mozilla, listener) }) {
+        Core.background({ mine.latency(Phone, list, Core.TEST_ADDRESS, 5000, Core.mozilla, listener) }) { result ->
             Core.main.removeCallbacks(redraw)
             isRunning = false
             test = null
             waiting.clear()
             Store.save()
             news.tell()
+            if (result.isFailure) return@background // the user has stopped it
             for (item in Store.subscriptions.toList()) Refresh.measured(item, item.servers.filter { it.key in heard })
+            val next = later.map { it.key }.distinct().mapNotNull { key -> Store.subscriptions.firstNotNullOfOrNull { it.server(key) } }
+            later.clear()
+            run(next)
         }
     }
 }
