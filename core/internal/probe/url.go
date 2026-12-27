@@ -13,11 +13,16 @@ const (
 	// drainLimit is how much of an answer is read. The connection can serve a second request only after the whole answer has been read.
 	drainLimit = 64 << 10
 
-	// shortWait is what reading the answer and the second request may take in any case. Nobody notices it.
+	// shortWait is what reading the answer and each further request may take in any case. Nobody notices it.
 	shortWait = 100 * time.Millisecond
 
-	// warmLimit is what the second request may take at most: nobody is helped by a more exact number for a server that slow.
+	// warmLimit is what a further request may take at most: nobody is helped by a more exact number for a server that slow.
 	warmLimit = 2 * time.Second
+
+	// warmRequests is how many further requests there are while warmTime lasts. A single one says little: from one check to the next it can take
+	// half as long again, though nothing has changed.
+	warmRequests = 3
+	warmTime     = 500 * time.Millisecond
 )
 
 // URLReporter holds the results of BatchURLTest that the window has not fetched.
@@ -32,15 +37,15 @@ type URLTestResult struct {
 	Finished time.Time
 }
 
-// Observers know the exits behind a balancer whose observatory sleeps. Such a balancer chooses blindly, and a silent exit may only mean that it
-// has chosen a dead server.
+// Observers know the exits behind a balancer whose observatory sleeps. Such a balancer chooses blindly: it takes its fallback, which may be far
+// slower than the server that a connection gets, or dead.
 type Observers interface {
 	Blind(tag string) bool
 	// Wake returns after the observatory has looked around, and tells whether it is worth asking the exit again.
 	Wake(ctx context.Context, tag string) bool
 }
 
-// BatchURLTest measures how long each exit takes to answer a request for url. It asks two times and takes the better one: the first request
+// BatchURLTest measures how long each exit takes to answer a request for url. It asks several times and takes the best one: the first request
 // also pays for the handshakes with the server. observers is nil when nobody sleeps.
 func BatchURLTest(ctx context.Context, box Box, tags []string, url string, concurrency int, timeout time.Duration, observers Observers) []*URLTestResult {
 	if timeout <= 0 {
@@ -73,17 +78,21 @@ func (t urlTest) run(ctx context.Context, exit *exit) *URLTestResult {
 }
 
 // ask divides the time of an exit behind a sleeping observatory: a good blind choice answers within the first third. After that the observatory
-// is woken, and the rest is for the server that it has found. So a silent balancer takes hardly longer than any other silent server.
+// is woken, and the rest is for the server that it has found, because a connection leads there too. So a silent balancer takes hardly longer than
+// any other silent server.
 func (t urlTest) ask(ctx context.Context, exit *exit) (time.Duration, error) {
 	if t.observers == nil || !t.observers.Blind(exit.tag) {
 		return t.measure(ctx, exit, t.timeout)
 	}
 	blindly := t.timeout / 3
 	took, err := t.measure(ctx, exit, blindly)
-	if err == nil || ctx.Err() != nil || !t.observers.Wake(ctx, exit.tag) {
+	if ctx.Err() != nil || !t.observers.Wake(ctx, exit.tag) {
 		return took, err
 	}
-	return t.measure(ctx, exit, t.timeout-blindly)
+	if found, foundErr := t.measure(ctx, exit, t.timeout-blindly); foundErr == nil || err != nil {
+		return found, foundErr
+	}
+	return took, nil
 }
 
 func (t urlTest) measure(ctx context.Context, exit *exit, timeout time.Duration) (time.Duration, error) {
@@ -100,8 +109,13 @@ func (t urlTest) measure(ctx context.Context, exit *exit, timeout time.Duration)
 	if err != nil {
 		return 0, err
 	}
-	// Only a quicker answer counts, so it makes no sense to wait longer for the second one than for the first.
-	if again, err := timeRequest(ctx, client, t.url, min(later, max(took, shortWait), warmLimit), false); err == nil {
+	begin := time.Now()
+	for left := warmRequests - 1; left >= 0 && time.Since(begin) < warmTime; left-- {
+		// Only a quicker answer counts, so it makes no sense to wait longer for it than for the quickest one so far.
+		again, err := timeRequest(ctx, client, t.url, min(later, max(took, shortWait), warmLimit), left > 0)
+		if err != nil {
+			break
+		}
 		took = min(took, again)
 	}
 	return took, nil

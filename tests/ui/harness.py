@@ -8,7 +8,7 @@ import hashlib, http.server, json, os, select, shutil, socket, socketserver, sql
 
 
 class Fixtures:
-    """Local web server (subscriptions, the latency address, a file for the speed test) and SOCKS5 servers."""
+    """Local web server (subscriptions, the latency address) and SOCKS5 servers."""
 
     def __init__(self):
         self.drip = set()
@@ -59,8 +59,6 @@ class Fixtures:
                     body = fixtures.package
                 elif path in fixtures.files:
                     body = fixtures.files[path]
-                elif path == "/file":
-                    body = b"\0" * (2 << 20)
                 else:
                     code = 404
                 self.send_response(code)

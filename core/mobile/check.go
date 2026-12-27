@@ -21,6 +21,7 @@ func Check(server string) string {
 }
 
 func checkServer(server *Server) string {
+	server = throughXray(server)
 	var in *bridge
 	if len(server.Xray) > 0 {
 		in = &bridge{port: 1, user: "u", password: "p"}

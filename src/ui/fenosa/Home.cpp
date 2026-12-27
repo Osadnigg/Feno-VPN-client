@@ -591,7 +591,6 @@ namespace Fenosa {
 
         m_refresh = new ActionTile(Glyph::Refresh, tr("Обновить подписку"), page);
         m_latency = new ActionTile(Glyph::Signal, tr("Проверить задержку"), page);
-        m_speed = new ActionTile(Glyph::Gauge, tr("Проверить скорость"), page);
         auto *tools = new QHBoxLayout;
         tools->setSpacing(5);
         tools->setContentsMargins(4, 0, 0, 0);
@@ -602,13 +601,10 @@ namespace Fenosa {
         m_search->setClearButtonEnabled(true);
         m_search->setMaximumWidth(260);
         m_search->setMinimumWidth(130);
-        m_sort = new GlyphButton(Glyph::Sort, tr("Сортировка серверов"), page);
-        m_sort->setToolTip(tr("Сортировка по пингу ↑"));
         tools->addWidget(m_count);
         tools->addSpacing(6);
-        for (auto *tile : {m_refresh, m_latency, m_speed}) tools->addWidget(tile);
+        for (auto *tile : {m_refresh, m_latency}) tools->addWidget(tile);
         tools->addStretch(1);
-        tools->addWidget(m_sort);
         box->addLayout(tools);
         box->addWidget(m_search);
         m_search->hide();
@@ -636,10 +632,6 @@ namespace Fenosa {
             if (m_latency->running()) m_backend->stopTest();
             else m_backend->testLatency(m_list->servers()->shownIds());
         });
-        connect(m_speed, &QAbstractButton::clicked, this, [this] {
-            if (m_speed->running()) m_backend->stopTest();
-            else m_backend->testSpeed(m_backend->chosen());
-        });
         connect(m_search, &QLineEdit::textChanged, this, [this](const QString &text) {
             m_list->servers()->setQuery(text.trimmed());
             syncListTools();
@@ -650,11 +642,9 @@ namespace Fenosa {
             m_list->setFocus(Qt::TabFocusReason);
             m_list->setCurrentIndex(m_list->servers()->index(0));
         });
-        connect(m_sort, &QAbstractButton::clicked, this, &Home::openSortMenu);
         connect(m_list, &ServerList::picked, this, [this](int id) { m_backend->choose(id); });
         connect(m_list, &ServerList::favoriteToggled, this, [this](int id, bool on) { m_backend->setFavorite(id, on); });
         connect(m_list, &ServerList::latencyWanted, this, [this](int id) { m_backend->testLatency({id}); });
-        connect(m_list, &ServerList::speedWanted, m_backend, &Backend::testSpeed);
         connect(m_list, &ServerList::configWanted, m_backend, &Backend::showServerConfig);
 
         connect(m_backend, &Backend::subscriptionsChanged, this, &Home::syncSubscriptions);
@@ -689,7 +679,6 @@ namespace Fenosa {
         // Rows wider than this make the eye travel from the name to the latency.
         const bool wide = width() >= 810;
         m_latency->setFixedWidth(wide ? 88 : 36);
-        m_speed->setFixedWidth(wide ? 114 : 36);
         const int side = std::max(12, (width() - 1480) / 2);
         m_stack->widget(1)->layout()->setContentsMargins(side, 8, side, 10);
     }
@@ -745,7 +734,6 @@ namespace Fenosa {
         if (model->total() > 0) m_list->setEmptyText(tr("Серверы не найдены"), tr("Введите название страны или её код, например DE."));
         else if (m_updating) m_list->setEmptyText(tr("Загружаем серверы…"), {});
         else m_list->setEmptyText(tr("Список пуст"), tr("Обновите подписку или добавьте другую."));
-        m_sort->setEnabled(model->total() > 1);
     }
 
     void Home::syncStatus() {
@@ -756,9 +744,6 @@ namespace Fenosa {
     void Home::syncTest() {
         const Test test = m_backend->test();
         const bool latency = test.kind == Test::Kind::Latency;
-        const bool speed = test.kind == Test::Kind::Speed;
-        const QList<Server> chosen = m_backend->chosen() < 0 ? QList<Server>{} : m_backend->serversById({m_backend->chosen()});
-        const QString name = chosen.isEmpty() ? QString() : chosen.first().name;
 
         const auto previous = std::exchange(m_lastTest, test.kind);
         if (previous == Test::Kind::Latency && !latency) {
@@ -766,7 +751,7 @@ namespace Fenosa {
             int asked = 0;
             // Use the final snapshot even when testChanged precedes the last row signal.
             m_list->servers()->reset(m_backend->servers());
-            applySort(false);
+            m_list->scrollToTop();
             for (int row = 0; row < m_list->servers()->rowCount(); ++row) {
                 const auto &server = m_list->servers()->at(row);
                 if (server.latency == 0) continue;
@@ -774,9 +759,6 @@ namespace Fenosa {
                 if (server.latency > 0 || server.latency == -2) ++answered;
             }
             m_lastLatency = tr("Ответили %1 из %2").arg(answered).arg(asked);
-        } else if (previous == Test::Kind::Speed && !speed && m_list->servers()->order() == ServerModel::Order::Download) {
-            m_list->servers()->reset(m_backend->servers());
-            m_list->scrollToTop();
         }
 
         if (latency) {
@@ -786,37 +768,7 @@ namespace Fenosa {
             m_latency->setIdle();
             m_latency->setDetail(m_lastLatency.isEmpty() ? tr("Все серверы в списке") : m_lastLatency);
         }
-        if (speed) {
-            m_speed->setRunning(test.stopping ? tr("Останавливаем") : tr("Остановить проверку"), test.live.isEmpty() ? test.target : test.live, 0, 0);
-        } else {
-            m_speed->setIdle();
-            const QString result = chosen.isEmpty() ? QString() : chosen.first().speed;
-            m_speed->setDetail(name.isEmpty() ? tr("Выберите сервер") : result.isEmpty() ? name : result);
-        }
-        m_latency->setEnabled(latency ? !test.stopping : !speed && m_list->servers()->rowCount() > 0);
-        m_speed->setEnabled(!latency && !(speed && test.stopping) && !name.isEmpty());
-    }
-
-    void Home::applySort(bool byDownload) {
-        auto *model = m_list->servers();
-        const auto order = byDownload ? ServerModel::Order::Download : ServerModel::Order::Latency;
-        if (model->order() != order) model->setOrder(order);
-        m_list->scrollToTop();
-        m_sort->setToolTip(byDownload ? tr("Сортировка по скорости загрузки ↓") : tr("Сортировка по пингу ↑"));
-        m_sort->setAccessibleDescription(m_sort->toolTip());
-    }
-
-    void Home::openSortMenu() {
-        auto *menu = makeMenu(this);
-        const bool download = m_list->servers()->order() == ServerModel::Order::Download;
-        const auto add = [this, menu, download](const QString &text, bool byDownload) {
-            const auto &c = colors();
-            const auto icon = download == byDownload ? QIcon(glyphPixmap(Glyph::Check, 18, c.accentText, devicePixelRatioF())) : QIcon();
-            menu->addAction(icon, text, this, [this, byDownload] { applySort(byDownload); });
-        };
-        add(tr("Пинг по возрастанию"), false);
-        add(tr("Скорость загрузки по убыванию"), true);
-        menu->popup(m_sort->mapToGlobal(QPoint(0, m_sort->height() + 4)));
+        m_latency->setEnabled(latency ? !test.stopping : m_list->servers()->rowCount() > 0);
     }
 
     void Home::openSwitcher() {

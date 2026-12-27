@@ -6,7 +6,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from harness import PLATFORM, App, Fixtures, Processes, change_settings, children_of, link, memory_mb, remove, through  # noqa: E402
 
 CHECKS = {}
-KEYS = {"url": "test_url", "timeout": "url_test_timeout_ms", "parallel": "test_concurrent", "speed": "speed_test_timeout_ms",
+KEYS = {"url": "test_url", "timeout": "url_test_timeout_ms", "parallel": "test_concurrent",
         "auto": "sub_auto_update", "respect": "sub_respect_server_interval"}
 OPTIONS = "Проверки и обновления"
 
@@ -129,7 +129,7 @@ def options_dialog(app):
     app.wait(cls="QDialog", window=OPTIONS)
     read = lambda name: app.text(cls="QLineEdit", a11y=name)
     return {"url": read("Адрес для проверки"), "timeout": read("Ждать ответ, мс"), "parallel": read("Серверов одновременно"),
-            "speed": read("Таймаут замера скорости, мс"), "minutes": read("Интервал автообновления в минутах"),
+            "minutes": read("Интервал автообновления в минутах"),
             "auto": app.wait(cls="QCheckBox", text="Обновлять все подписки автоматически")["checked"],
             "respect": app.wait(cls="QCheckBox", text="Учитывать интервал, который сообщает провайдер")["checked"]}
 
@@ -146,7 +146,7 @@ def options(t):
     folder = t.data(test_url="http://cp.cloudflare.com/")
     app = t.start(folder)
     shown = options_dialog(app)
-    t.expect(shown == {"url": "http://cp.cloudflare.com/", "timeout": "5000", "parallel": "20", "speed": "5000", "minutes": "5",
+    t.expect(shown == {"url": "http://cp.cloudflare.com/", "timeout": "5000", "parallel": "20", "minutes": "5",
                        "auto": True, "respect": False}, f"values of a new database: {shown}")
     t.expect(bool(app.find(cls="QLabel", text="HTTP GET через сервер")), "the method shown is HTTP GET through the server")
     save = dict(cls="QPushButton", text="Сохранить")
@@ -159,7 +159,7 @@ def options(t):
                 options_dialog(app)
     app.type("https://example.com/check?x=1", a11y="Адрес для проверки")
     for field, bad, message in (("Ждать ответ, мс", "", "0 до 60"), ("Серверов одновременно", "", "0 до 499"),
-                                ("Таймаут замера скорости, мс", "0", "от 1 до"), ("Интервал автообновления в минутах", "4", "от 5 до")):
+                                ("Интервал автообновления в минутах", "4", "от 5 до")):
         good = app.text(a11y=field)
         app.type(bad, a11y=field)
         app.click(**save)
@@ -167,18 +167,17 @@ def options(t):
         app.type(good, a11y=field)
     app.type("0", a11y="Ждать ответ, мс")
     app.type("0", a11y="Серверов одновременно")
-    app.type("7000", a11y="Таймаут замера скорости, мс")
     app.type("45", a11y="Интервал автообновления в минутах")
     app.click(cls="QCheckBox", text="Учитывать интервал, который сообщает провайдер")
     app.click(**save)
     app.gone(cls="QDialog", window=OPTIONS)
     stored = {k: app.setting(v) for k, v in KEYS.items()}
     t.expect(stored["url"] == "https://example.com/check?x=1" and stored["timeout"] == "0" and stored["parallel"] == "0" and
-             stored["speed"] == "7000" and stored["auto"] == "45" and stored["respect"] in ("1", "true"), f"saved: {stored}")
+             stored["auto"] == "45" and stored["respect"] in ("1", "true"), f"saved: {stored}")
     t.expect(stop(app) == 0, "exit code 0")
     app = t.start(folder)
     again = options_dialog(app)
-    t.expect(again == {"url": "https://example.com/check?x=1", "timeout": "0", "parallel": "0", "speed": "7000", "minutes": "45",
+    t.expect(again == {"url": "https://example.com/check?x=1", "timeout": "0", "parallel": "0", "minutes": "45",
                        "auto": True, "respect": True}, f"after a restart: {again}")
     app.click(cls="QCheckBox", text="Обновлять все подписки автоматически")
     app.click(**save)
@@ -321,6 +320,57 @@ def animations(t):
     app.send("prop", sel={"cls": "QMainWindow", "hidden": True}, name="visible", value=True)
     t.expect(bool(app.wait(**toggle)), "the window comes back")
     t.expect(stop(app) == 0, "exit code 0")
+
+
+def in_dock(app):
+    """Whether the Dock of the Mac shows the program: only those of the type "Foreground" are there."""
+    listed = subprocess.run(["lsappinfo", "list"], capture_output=True, text=True).stdout
+    found = re.search(rf'pid = {app.process.pid}\s+type="(\w+)"', listed)
+    return found and found[1] == "Foreground"
+
+
+def in_front():
+    """The process that has the menu bar of the Mac."""
+    front = subprocess.run(["lsappinfo", "front"], capture_output=True, text=True).stdout.strip()
+    found = re.search(r"\d+", subprocess.run(["lsappinfo", "info", "-only", "pid", front], capture_output=True, text=True).stdout)
+    return found and int(found[0])
+
+
+@check
+def dock(t):
+    """On a Mac a closed window takes the program out of the Dock: the icon in the menu bar stays, and brings both back."""
+    if sys.platform != "darwin" or PLATFORM != "cocoa":
+        return
+    window = {"cls": "QMainWindow"}
+    folder = t.data()
+    app = t.start(folder)
+    app.until(lambda: in_dock(app), 15, "in the Dock with the window")
+    time.sleep(6)  # after that a program that becomes active shows its window
+    for way in ("the menu", "a second start"):
+        app.send("close", sel=window)
+        app.gone(**window)
+        app.until(lambda: not in_dock(app), 10, "out of the Dock without the window")
+        time.sleep(3)
+        t.expect(app.alive() and not app.find(**window) and not in_dock(app), "it goes on without a window and without a place in the Dock")
+        if way == "the menu":
+            app.send("action", name="trayOpen")
+        else:
+            subprocess.run([t.exe, "-appdata", folder], env=dict(os.environ, QT_QPA_PLATFORM=PLATFORM), stdin=subprocess.DEVNULL,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
+        app.wait(**window)
+        app.until(lambda: in_dock(app), 10, f"back in the Dock after {way}")
+        app.until(lambda: in_front() == app.process.pid, 10, f"in front after {way}")
+        if SHOTS:
+            subprocess.run(["screencapture", "-x", os.path.join(SHOTS, f"dock-{way.replace(' ', '-')}.png")])
+    t.expect(stop(app) == 0, "exit code 0")
+
+    app = App(t.exe, t.data(), ["-tray"])
+    t.apps.append(app)
+    time.sleep(7)
+    t.expect(not app.find(**window) and not in_dock(app), "started into the menu bar, it is not in the Dock")
+    app.send("action", name="trayOpen")
+    app.wait(**window)
+    app.until(lambda: in_dock(app), 10, "in the Dock with the window")
 
 
 def connect(t, app, row=0, seconds=40):

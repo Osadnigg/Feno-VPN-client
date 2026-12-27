@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"strconv"
 	"sync"
 	"time"
@@ -19,34 +18,17 @@ import (
 type TestListener interface {
 	// Measured says how long a server took. ms is 0 when it did not answer.
 	Measured(index int32, ms int32)
-	// Speed is in megabits a second; both are 0 when nothing could be measured.
-	Speed(index int32, down, up float64)
 }
 
-// ServerTest measures servers independently, or uses the active exit for a single speed test.
+// ServerTest measures servers, whether there is a connection or not.
 type ServerTest struct {
-	ctx     context.Context
-	cancel  context.CancelFunc
-	current *running
+	ctx    context.Context
+	cancel context.CancelFunc
 }
 
 func NewServerTest() *ServerTest {
 	ctx, cancel := context.WithCancel(context.Background())
 	return &ServerTest{ctx: ctx, cancel: cancel}
-}
-
-// CurrentSpeedTest snapshots the active exit without blocking the UI during a switch.
-// Disconnecting cancels this test, but cancelling the test never stops the VPN.
-func (e *Engine) CurrentSpeedTest() *ServerTest {
-	if !e.mu.TryLock() {
-		return nil
-	}
-	defer e.mu.Unlock()
-	if e.running == nil || e.running.ctx.Err() != nil {
-		return nil
-	}
-	ctx, cancel := context.WithCancel(e.running.ctx)
-	return &ServerTest{ctx: ctx, cancel: cancel, current: e.running}
 }
 
 // Cancel makes the test return soon.
@@ -64,7 +46,7 @@ type quiet struct{ Platform }
 func (quiet) WatchNetwork(bool) {}
 
 // Latency measures the servers, a JSON list, and returns when all are done. In a subscription many servers can have an observatory that asks
-// dozens of others over and over, and all of them together would hold up what is measured: they sleep until a server is silent without them.
+// dozens of others over and over, and all of them together would hold up what is measured: each sleeps until its own server is measured.
 func (t *ServerTest) Latency(platform Platform, servers string, address string, timeoutMs int32, mozilla bool, listener TestListener) error {
 	defer t.cancel()
 	var all []*Server
@@ -99,7 +81,7 @@ type latencyRound struct {
 
 // group measures the servers that share one box. The first of them has the place first in the list.
 func (r *latencyRound) group(first int, servers []*Server) {
-	bench := newBench(r.platform, servers, r.mozilla, true)
+	bench := newBench(r.platform, servers, r.mozilla)
 	defer bench.close()
 	var wait sync.WaitGroup
 	for i := range servers {
@@ -116,74 +98,6 @@ func (r *latencyRound) group(first int, servers []*Server) {
 		})
 	}
 	wait.Wait()
-}
-
-// Speed loads from and to the nearest server of Speedtest through one server after the other: they share the line of the phone.
-func (t *ServerTest) Speed(platform Platform, servers string, timeoutMs int32, mozilla bool, listener TestListener) error {
-	defer t.cancel()
-	var all []*Server
-	if err := json.Unmarshal([]byte(servers), &all); err != nil {
-		return err
-	}
-	if t.current != nil && len(all) != 1 {
-		return errors.New("expected one active server")
-	}
-	for i, server := range all {
-		if t.ctx.Err() != nil {
-			break
-		}
-		down, up := t.speedOf(platform, server, time.Duration(timeoutMs)*time.Millisecond, mozilla)
-		if t.ctx.Err() == nil {
-			listener.Speed(int32(i), down, up)
-		}
-	}
-	return t.ctx.Err()
-}
-
-func (t *ServerTest) speedOf(platform Platform, server *Server, timeout time.Duration, mozilla bool) (down, up float64) {
-	box, tag := t.current, proxyTag
-	if box == nil {
-		bench := newBench(platform, []*Server{server}, mozilla, false)
-		defer bench.close()
-		if !bench.usable[0] {
-			return 0, 0
-		}
-		box, tag = bench.box, "0"
-	}
-	results := probe.BatchSpeedTest(t.ctx, box, []string{tag}, true, true, false, "", timeout)
-	if len(results) == 0 {
-		return 0, 0
-	}
-	return megabits(results[0].DlSpeed), megabits(results[0].UlSpeed)
-}
-
-// SpeedSample returns the ongoing transfer in Mbps. Android runs one batch at a time.
-func (t *ServerTest) SpeedSample() string {
-	sample, running := probe.SpTQuerier.Result()
-	if !running || t.ctx.Err() != nil {
-		return ""
-	}
-	return fmt.Sprintf("[%f,%f]", megabits(sample.DlSpeed), megabits(sample.UlSpeed))
-}
-
-// megabits reads what the test writes, for instance "12.34Mbps".
-func megabits(text string) float64 {
-	var value float64
-	var unit string
-	if _, err := fmt.Sscanf(text, "%f%s", &value, &unit); err != nil {
-		return 0
-	}
-	switch unit {
-	case "Gbps":
-		return value * 1000
-	case "Mbps":
-		return value
-	case "Kbps":
-		return value / 1000
-	case "bps":
-		return value / 1e6
-	}
-	return 0
 }
 
 // bench runs servers side by side for a test. The tag of each in the box is its place.
@@ -209,8 +123,8 @@ func (b *bench) close() {
 	b.xray.Close()
 }
 
-// startXray returns the ways into the servers that need Xray. With quietly their observatories sleep.
-func (b *bench) startXray(servers []*Server, quietly bool) []*bridge {
+// startXray returns the ways into the servers that need Xray. Their observatories sleep.
+func (b *bench) startXray(servers []*Server) []*bridge {
 	ways, err := newBridges(len(servers))
 	if err != nil {
 		ways = make([]*bridge, len(servers))
@@ -228,7 +142,7 @@ func (b *bench) startXray(servers []*Server, quietly bool) []*bridge {
 		}
 	}
 	var problems []error
-	b.xray, problems = xray.StartProbes(configs, nil, quietly)
+	b.xray, problems = xray.StartProbes(configs, nil, true)
 	for n, problem := range problems {
 		if problem != nil {
 			ways[places[n]] = nil
@@ -240,12 +154,13 @@ func (b *bench) startXray(servers []*Server, quietly bool) []*bridge {
 	return ways
 }
 
-func newBench(platform Platform, servers []*Server, mozilla, quietly bool) *bench {
+func newBench(platform Platform, servers []*Server, mozilla bool) *bench {
+	servers = allThroughXray(servers)
 	if platform != nil {
 		platform = quiet{platform}
 	}
 	b := &bench{usable: make([]bool, len(servers)), asleep: make(map[string]int)}
-	ways := b.startXray(servers, quietly)
+	ways := b.startXray(servers)
 	var outbounds, endpoints []object
 	for i, server := range servers {
 		if server != nil && len(server.Xray) > 0 && ways[i] == nil {

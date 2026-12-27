@@ -49,7 +49,6 @@ namespace Fenosa {
 
         Test test() const override { return m_test; }
         void testLatency(const QList<int> &ids, bool connectFastest = false) override;
-        void testSpeed(int id) override;
         void stopTest() override;
 
         CheckOptions checkOptions() const override;
@@ -72,7 +71,6 @@ namespace Fenosa {
         void testPassStarted(Engine::TestKind kind, int total, const QList<int> &latencyIds) override;
         void testAnswered() override;
         void testEnded() override;
-        void speedSampled(const libcore::SpeedTestResult &result) override;
         void testedProfilesChanged(const QList<int> &ids) override;
 
     private:
@@ -90,7 +88,7 @@ namespace Fenosa {
         void storeMode(Mode mode);
         void queueTestUpdate();
         void flushTest();
-        void finishTest(Test::Kind kind, const QList<int> &ids, const QSet<int> &fresh);
+        void finishTest(const QList<int> &ids, const QSet<int> &fresh);
         static QString explain(Engine::StartOutcome outcome, const QString &error);
 
         QWidget *m_window;

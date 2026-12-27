@@ -14,8 +14,9 @@ import (
 	"github.com/xtls/xray-core/core"
 )
 
-// observationTime is enough for a server that is worth having: a handshake and a request take three or four trips there and back.
-const observationTime = 1500 * time.Millisecond
+// observationTime is enough for a server that is worth having: a handshake and a request take five or six trips there and back, and dozens of
+// servers are asked at once. After 1.5 seconds every other balancer still took its fallback.
+const observationTime = 2500 * time.Millisecond
 
 // wakesAtOnce is how many configs look around together. One may have dozens of servers and asks all of them.
 const wakesAtOnce = 8

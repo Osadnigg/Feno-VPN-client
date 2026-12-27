@@ -147,10 +147,8 @@ class RefreshJob : JobService() {
 
 /** Measures servers. One test runs at a time. */
 object Measure {
-    enum class Kind { Latency, Speed }
-
     val news = News()
-    var kind: Kind? = null
+    var isRunning = false
         private set
     var done = 0
         private set
@@ -158,15 +156,6 @@ object Measure {
         private set
     private val waiting = HashSet<String>()
     private var test: ServerTest? = null
-    private var batch = emptyList<Server>()
-    val currentSpeedServer get() = batch.getOrNull(done)
-
-    fun speedSample(): Speed? {
-        if (kind != Kind.Speed) return null
-        val data = test?.speedSample()?.takeIf { it.isNotEmpty() } ?: return null
-        val values = JSONArray(data)
-        return Speed(values.getDouble(0), values.getDouble(1))
-    }
 
     fun isWaiting(server: Server) = server.key in waiting
 
@@ -175,13 +164,11 @@ object Measure {
     }
 
     /** [finished] is called only when the test came to its end. */
-    fun run(what: Kind, servers: List<Server>, finished: () -> Unit = {}) {
-        if (kind != null || servers.isEmpty()) return
-        val active = what == Kind.Speed && servers.size == 1 && Link.phase == Phase.On && Link.server === servers[0]
-        val mine = (if (active) Core.engine.currentSpeedTest() else null) ?: ServerTest()
+    fun run(servers: List<Server>, finished: () -> Unit = {}) {
+        if (isRunning || servers.isEmpty()) return
+        val mine = ServerTest()
         test = mine
-        batch = if (what == Kind.Speed) servers else emptyList()
-        kind = what
+        isRunning = true
         done = 0
         all = servers.size
         waiting += servers.map { it.key }
@@ -195,29 +182,23 @@ object Measure {
             news.tell()
         }
         val listener = object : TestListener {
-            override fun measured(index: Int, ms: Int) = note(servers[index]) { Store.ms[it] = ms }
-            override fun speed(index: Int, down: Double, up: Double) = note(servers[index]) { Store.speeds[it] = Speed(down, up) }
-            private fun note(server: Server, keep: (String) -> Unit) {
+            override fun measured(index: Int, ms: Int) {
                 Core.main.post {
                     if (test !== mine) return@post
-                    keep(server.key)
-                    waiting -= server.key
+                    val key = servers[index].key
+                    Store.ms[key] = ms
+                    waiting -= key
                     done++
-                    if (what == Kind.Speed) news.tell()
-                    else if (!pending) {
+                    if (!pending) {
                         pending = true
                         Core.main.postDelayed(redraw, 100)
                     }
                 }
             }
         }
-        Core.background({
-            if (what == Kind.Latency) mine.latency(Phone, list, Core.TEST_ADDRESS, 5000, Core.mozilla, listener)
-            else mine.speed(Phone, list, 5000, Core.mozilla, listener)
-        }) { result ->
+        Core.background({ mine.latency(Phone, list, Core.TEST_ADDRESS, 5000, Core.mozilla, listener) }) { result ->
             Core.main.removeCallbacks(redraw)
-            kind = null
-            batch = emptyList()
+            isRunning = false
             test = null
             waiting.clear()
             Store.save()

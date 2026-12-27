@@ -323,21 +323,6 @@ namespace Fenosa {
         layout->addWidget(probeHint);
 
         layout->addSpacing(3);
-        layout->addWidget(makeLabel(tr("Проверка скорости"), "strong", dialog));
-        auto *speedForm = new QFormLayout;
-        speedForm->setVerticalSpacing(9);
-        speedForm->setHorizontalSpacing(16);
-        layout->addLayout(speedForm);
-        auto *speed = new QLineEdit(QString::number(initial.speedMs), dialog);
-        speed->setAccessibleName(tr("Таймаут замера скорости, мс"));
-        speed->setValidator(new QIntValidator(1, 3600000, speed));
-        speedForm->addRow(tr("Таймаут замера, мс"), speed);
-        auto *speedHint = makeLabel(tr("Ограничивает ожидание загрузки и отдачи по отдельности. "
-                                       "Чем больше скорость сервера, тем больше трафика успеет пройти за это время."), "muted", dialog);
-        speedHint->setWordWrap(true);
-        layout->addWidget(speedHint);
-
-        layout->addSpacing(3);
         layout->addWidget(makeLabel(tr("Автообновление подписок"), "strong", dialog));
         auto *autoUpdate = new QCheckBox(tr("Обновлять все подписки автоматически"), dialog);
         autoUpdate->setChecked(initial.autoUpdate);
@@ -395,7 +380,6 @@ namespace Fenosa {
             url->setText(QStringLiteral("http://cp.cloudflare.com/"));
             timeout->setText(QStringLiteral("5000"));
             parallel->setText(QStringLiteral("20"));
-            speed->setText(QStringLiteral("5000"));
             autoUpdate->setChecked(true);
             minutes->setText(QStringLiteral("5"));
             respect->setChecked(false);
@@ -411,7 +395,6 @@ namespace Fenosa {
                 problem = tr("Введите полный адрес сайта с http:// или https:// без логина и пароля.");
             else if (!timeout->hasAcceptableInput()) problem = tr("Введите время ожидания от 0 до 60 000 мс.");
             else if (!parallel->hasAcceptableInput()) problem = tr("Введите число серверов от 0 до 499.");
-            else if (!speed->hasAcceptableInput()) problem = tr("Введите таймаут замера от 1 до 3 600 000 мс.");
             else if (autoUpdate->isChecked() && !minutes->hasAcceptableInput())
                 problem = tr("Введите интервал автообновления от 5 до 525 600 минут.");
             else {
@@ -419,7 +402,6 @@ namespace Fenosa {
                 edited.url = address;
                 edited.timeoutMs = timeout->validator()->locale().toInt(timeout->text());
                 edited.parallel = parallel->validator()->locale().toInt(parallel->text());
-                edited.speedMs = speed->validator()->locale().toInt(speed->text());
                 edited.autoUpdate = autoUpdate->isChecked();
                 if (edited.autoUpdate) edited.updateMinutes = minutes->validator()->locale().toInt(minutes->text());
                 edited.respectServerInterval = respect->isChecked();

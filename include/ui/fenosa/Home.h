@@ -105,8 +105,6 @@ namespace Fenosa {
         void syncTest();
         void syncListTools();
         void openSwitcher();
-        void openSortMenu();
-        void applySort(bool byDownload);
         void openSubscriptionMenu();
 
         Backend *m_backend;
@@ -117,10 +115,8 @@ namespace Fenosa {
         Hero *m_hero;
         ActionTile *m_refresh;
         ActionTile *m_latency;
-        ActionTile *m_speed;
         QLabel *m_count;
         QLineEdit *m_search;
-        GlyphButton *m_sort;
         ServerList *m_list;
         int m_shownSubscription = -1;
         bool m_updating = false;

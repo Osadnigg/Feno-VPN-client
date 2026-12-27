@@ -228,8 +228,14 @@ def real_servers(host, folder, sing_box, xray, exit_port):
             "streamSettings": {"network": "xhttp", "xhttpSettings": {"path": "/x"}, "security": "reality", "realitySettings": {
                 "dest": site + ":443", "serverNames": [site], "privateKey": private, "shortIds": ["ab12"]}}}],
             "outbounds": [{"protocol": "socks", "settings": {"address": "127.0.0.1", "port": exit_port}}]}
+        # Many providers let only a recent Xray in. sing-box calls itself 1.8.2 and gets no answer.
+        config["inbounds"].append({
+            "listen": "0.0.0.0", "port": 9008, "protocol": "vless", "settings": {"clients": [{"id": UUID, "flow": "xtls-rprx-vision"}], "decryption": "none"},
+            "streamSettings": {"network": "raw", "security": "reality", "realitySettings": {
+                "dest": site + ":443", "serverNames": [site], "privateKey": private, "shortIds": ["ab12"], "minClientVer": "26.0.0"}}})
         json.dump(config, open(f"{folder}/xray.json", "w"))
         serve(xray, "xray")
+        links[1] = f"vless://{UUID}@{host}:9008?type=tcp&security=reality&pbk={public}&fp=chrome&sni={site}&sid=ab12&flow=xtls-rprx-vision#🇩🇪 Германия Reality"
         links.append(f"vless://{UUID}@{host}:9007?type=xhttp&security=reality&pbk={public}&fp=chrome&sni={site}&sid=ab12&path=%2Fx&mode=auto#🇺🇸 США XHTTP")
     return links
 
@@ -958,22 +964,6 @@ class Checks:
         p.shell("settings put system user_rotation 0")
         time.sleep(2)
 
-    def speed(self):
-        """The speed test shows a number."""
-        p = self.phone
-        p.open()
-        self.page("Подключение")
-        left, top, right, bottom = self.seek("Простой сервер")["place"]
-        p.shell(f"input swipe {(left + right) // 2} {(top + bottom) // 2} {(left + right) // 2} {(top + bottom) // 2} 900")
-        item = p.wait(lambda n: n["text"] == "Проверить скорость")  # the button above the list has the same name, but no text
-        p.shot("server-menu")
-        p.tap(item)
-        p.wait(re.compile("^Замер "), 60, gone=True)
-        speed = re.compile("Мбит/с")
-        self.reach(speed)
-        print("    " + re.sub(" +", " ", p.wait(speed)["text"]), flush=True)
-        p.shot("speed")
-
     def disconnect(self):
         """After that everything goes directly."""
         p = self.phone
@@ -1174,7 +1164,7 @@ def main():
     phone.adb("reverse", "tcp:8000", "tcp:8000")
     checks = Checks(phone, exit_server, provider, options)
     every = ["start", "latency", "group", "connect", "protocols", "steady", "switches", "without_vpn", "on_both_lists", "only_selected", "sites", "with_provider",
-             "performance", "network", "killed", "speed", "keyboard", "screens", "disconnect", "update", "replaced"]
+             "performance", "network", "killed", "keyboard", "screens", "disconnect", "update", "replaced"]
     failed = []
     for name in options.scenarios or every:
         started = time.time()

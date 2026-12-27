@@ -27,9 +27,6 @@ namespace Fenosa {
         bool pending(int id) const { return m_pending.contains(id); }
         bool hasPending() const { return !m_pending.isEmpty(); }
         void setQuery(const QString &query);
-        enum class Order { Latency, Download };
-        void setOrder(Order order);
-        Order order() const { return m_order; }
         void setStatus(const Status &status, int chosen);
 
         int rowCount(const QModelIndex &parent = {}) const override { return parent.isValid() ? 0 : static_cast<int>(m_rows.size()); }
@@ -59,7 +56,6 @@ namespace Fenosa {
         QHash<int, int> m_rowOf;
         QList<int> m_rows;
         QString m_query;
-        Order m_order = Order::Latency;
         Status m_status;
         int m_chosen = -1;
     };
@@ -90,7 +86,6 @@ namespace Fenosa {
         void picked(int id);
         void favoriteToggled(int id, bool on);
         void latencyWanted(int id);
-        void speedWanted(int id);
         void configWanted(int id);
 
     protected:

@@ -136,6 +136,7 @@ func (e *Engine) parse(text string) (*request, *bridge, string, error) {
 	if r.Server == nil {
 		return nil, nil, "", errors.New("сервер не выбран")
 	}
+	r.Server = throughXray(r.Server)
 	var way *bridge
 	if len(r.Server.Xray) > 0 {
 		ways, err := newBridges(1)

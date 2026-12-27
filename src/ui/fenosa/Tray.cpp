@@ -150,7 +150,7 @@ namespace Fenosa {
 
         m_menu.addSeparator();
         addCodes();
-        m_menu.addAction(tr("Открыть Feno"), this, &Tray::showAsked);
+        m_menu.addAction(tr("Открыть Feno"), this, &Tray::showAsked)->setObjectName("trayOpen");
         m_menu.addAction(tr("Проверить обновления…"), this, &Tray::updateAsked)->setObjectName("trayUpdate");
         m_menu.addAction(tr("Выйти из Feno"), this, &Tray::exitAsked);
     }

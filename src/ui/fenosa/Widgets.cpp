@@ -392,13 +392,13 @@ namespace Fenosa {
         p.drawRoundedRect(body, 11, 11);
 
         const QColor mark = m_running || hot ? c.accentText : isEnabled() ? c.muted : c.faint;
-        const bool labelled = width() > 50 && (m_glyph == Glyph::Signal || m_glyph == Glyph::Gauge);
+        const bool labelled = width() > 50 && m_glyph == Glyph::Signal;
         const QRectF icon = labelled ? QRectF(10, body.center().y() - 10, 20, 20) : body.adjusted(8, 8, -8, -8);
         drawGlyph(p, m_running && isEnabled() ? Glyph::Close : m_glyph, icon, mark);
         if (labelled) {
             p.setFont(Fenosa::font(13, QFont::Medium));
             p.setPen(isEnabled() ? c.text : c.faint);
-            p.drawText(body.adjusted(32, 0, -6, 0), Qt::AlignCenter, m_glyph == Glyph::Signal ? tr("Пинг") : tr("Скорость"));
+            p.drawText(body.adjusted(32, 0, -6, 0), Qt::AlignCenter, tr("Пинг"));
         }
         if (m_running) {
             QPainterPath clip;

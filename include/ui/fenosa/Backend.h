@@ -16,8 +16,6 @@ namespace Fenosa {
         QString flag; // emoji, may be empty
         // Milliseconds, or 0 untested, -1 no answer, -2 connects without a measurement, -3 this computer was offline.
         int latency = 0;
-        QString speed;
-        double downloadBps = 0;
         bool favorite = false;
     };
 
@@ -81,12 +79,10 @@ namespace Fenosa {
     };
 
     struct Test {
-        enum class Kind { None, Latency, Speed };
+        enum class Kind { None, Latency };
         Kind kind = Kind::None;
         int done = 0;
         int total = 0;
-        QString target;
-        QString live;
         bool stopping = false;
     };
 
@@ -95,7 +91,6 @@ namespace Fenosa {
         QString url;
         int timeoutMs = 5000;
         int parallel = 20;
-        int speedMs = 5000;
         int updateMinutes = 5;
         bool autoUpdate = true;
         bool respectServerInterval = false;
@@ -168,7 +163,6 @@ namespace Fenosa {
 
         virtual Test test() const = 0;
         virtual void testLatency(const QList<int> &ids, bool connectFastest = false) = 0;
-        virtual void testSpeed(int id) = 0;
         virtual void stopTest() = 0;
 
         virtual CheckOptions checkOptions() const = 0;

@@ -47,10 +47,8 @@ namespace Fenosa {
         std::ranges::stable_sort(m_rows, [&](int a, int b) {
             const auto &x = m_servers[a];
             const auto &y = m_servers[b];
-            // Favourites are pinned above the rest in any order, sorted among themselves. Ties keep the provider's order.
+            // Favourites are pinned above the rest, sorted among themselves. Ties keep the provider's order.
             if (x.favorite != y.favorite) return x.favorite;
-            if (m_order == Order::Download)
-                return std::max(0.0, x.downloadBps) > std::max(0.0, y.downloadBps);
             return weight(x.latency) < weight(y.latency);
         });
         m_rowOf.clear();
@@ -102,13 +100,6 @@ namespace Fenosa {
         if (query == m_query) return;
         beginResetModel();
         m_query = query;
-        arrange();
-        endResetModel();
-    }
-
-    void ServerModel::setOrder(Order order) {
-        beginResetModel();
-        m_order = order;
         arrange();
         endResetModel();
     }
@@ -268,15 +259,6 @@ namespace Fenosa {
             right = end - width - 14;
         }
 
-        if (!server.speed.isEmpty() && row.width() > 460) {
-            const QFont small = Fenosa::font(12.5, QFont::Normal, true);
-            const qreal w = QFontMetricsF(small).horizontalAdvance(server.speed) + 2;
-            p.setFont(small);
-            p.setPen(c.muted);
-            p.drawText(QRectF(right - w, row.y(), w, row.height()), Qt::AlignVCenter | Qt::AlignRight, server.speed);
-            right -= w + 14;
-        }
-
         const qreal x = row.x() + 64;
         const QFont name = Fenosa::font(14.5, running || chosen ? QFont::DemiBold : QFont::Medium);
         const QString note = !running ? (chosen ? tr("Выбран") : QString())
@@ -414,7 +396,6 @@ namespace Fenosa {
                         [this, server] { emit favoriteToggled(server.id, !server.favorite); });
         menu->addSeparator();
         menu->addAction(icon(Glyph::Signal), tr("Проверить задержку"), this, [this, id = server.id] { emit latencyWanted(id); });
-        menu->addAction(icon(Glyph::Gauge), tr("Проверить скорость"), this, [this, id = server.id] { emit speedWanted(id); });
         menu->popup(event->reason() == QContextMenuEvent::Mouse ? event->globalPos() : viewport()->mapToGlobal(visualRect(index).center()));
     }
 } // namespace Fenosa

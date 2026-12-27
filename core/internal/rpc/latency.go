@@ -19,7 +19,7 @@ const defaultTag = "proxy"
 func (c *core) Test(_ context.Context, in *gen.TestReq) (*gen.TestResp, error) {
 	live := in.GetTestCurrent()
 	// A subscription can have dozens of configs, each with a balancer that asks all its servers over and over. All of them
-	// together would hold up the line, and with it the very requests that are measured.
+	// together would hold up the line, and with it the very requests that are measured. So each looks around only for its own result.
 	env, err := c.testBox(in, live, true)
 	if errors.Is(err, errNotRunning) {
 		return &gen.TestResp{Results: []*gen.URLTestResp{{

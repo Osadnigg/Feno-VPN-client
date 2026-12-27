@@ -55,7 +55,6 @@ class Lists {
     val sites = ArrayList<Entry>()
 }
 
-class Speed(val down: Double, val up: Double)
 
 /** The page «Производительность». The usual values change nothing in how the engine works by itself. */
 class Performance(
@@ -99,7 +98,6 @@ object Store {
     var selected: String? = null // the key of the server, and where it is from
     var selectedFrom = 0
     val ms = HashMap<String, Int>() // 0: no answer
-    val speeds = HashMap<String, Speed>()
 
     val direct = Lists() // «Без VPN»
     val proxy = Lists() // «Через VPN»
@@ -182,8 +180,6 @@ object Store {
         selectedFrom = state.optInt("selectedFrom")
         ms.clear()
         state.optJSONObject("ms")?.let { all -> all.keys().forEach { ms[it] = all.getInt(it) } }
-        speeds.clear()
-        state.optJSONObject("speeds")?.let { all -> all.keys().forEach { speeds[it] = Speed(all.getJSONArray(it).getDouble(0), all.getJSONArray(it).getDouble(1)) } }
         for ((name, lists) in listOf("direct" to direct, "proxy" to proxy)) {
             val saved = state.optJSONObject(name)
             for ((kind, list) in listOf("apps" to lists.apps, "sites" to lists.sites)) {
@@ -194,7 +190,7 @@ object Store {
         onlySelected = state.optBoolean("onlySelected", false)
         theme = state.optString("theme", "system")
         animations = state.optBoolean("animations", true)
-        sort = state.optString("sort", "ms")
+        sort = state.optString("sort", "ms").takeIf { it != "speed" } ?: "ms" // up to 1.5.0 there was a speed test
         blockAds = state.optBoolean("blockAds", true)
         ipv6 = state.optBoolean("ipv6")
         lan = state.optBoolean("lan", true)
@@ -218,7 +214,6 @@ object Store {
         }))
         put("current", current).put("selected", selected.orEmpty()).put("selectedFrom", selectedFrom)
         put("ms", JSONObject(ms as Map<*, *>))
-        put("speeds", JSONObject().also { all -> speeds.forEach { (key, speed) -> all.put(key, JSONArray(listOf(speed.down, speed.up))) } })
         for ((name, lists) in listOf("direct" to direct, "proxy" to proxy)) put(name, JSONObject().put("apps", saved(lists.apps)).put("sites", saved(lists.sites)))
         put("onlySelected", onlySelected)
         put("animations", animations)
@@ -279,11 +274,7 @@ object Store {
         if (selectedFrom == item.id) selected = selected?.let { next(it) }
         for (server in old) if (servers.none { it.key == server.key }) {
             val measured = ms.remove(server.key)
-            val speed = speeds.remove(server.key)
-            next(server.key)?.let { key ->
-                measured?.let { ms.putIfMissing(key, it) }
-                speed?.let { speeds.putIfMissing(key, it) }
-            }
+            next(server.key)?.let { key -> measured?.let { ms.putIfMissing(key, it) } }
         }
         item.favourites.clear()
         item.favourites += favourites

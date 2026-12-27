@@ -4,7 +4,6 @@ package mobile
 
 import (
 	"bufio"
-	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -14,9 +13,9 @@ import (
 	"net/netip"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -329,8 +328,6 @@ func (m *measured) Measured(index, ms int32) {
 	m.ms[index] = ms
 }
 
-func (*measured) Speed(int32, float64, float64) {}
-
 // staged is what a provider sends for "of these servers the best one, or else of those": the first choice is a loopback, and the rules about its
 // traffic lead to other balancers. Only the second choice works.
 func staged(name, question string, port int) object {
@@ -381,77 +378,86 @@ func TestStagesOfAProvider(t *testing.T) {
 		got := &measured{ms: map[int32]int32{}}
 		begin := time.Now()
 		_ = NewServerTest().Latency(nil, string(mustJSON([]*Server{{Name: name, Xray: xray}})), "http://"+name+".test/", 3000, false, got)
-		if got.ms[0] < 1 || time.Since(begin) > 2*time.Second || !vpn.saw(name+".test") {
+		// A silent one would take all the time that there is, and what its observatory needs.
+		if got.ms[0] < 1 || time.Since(begin) > 4*time.Second || !vpn.saw(name+".test") {
 			t.Errorf("%s: %v after %v", name, got.ms, time.Since(begin))
 		}
 	}
 }
 
-// The observatories sleep in the check and wake only for a server that is silent without them.
-func TestLatencyAsksQuietly(t *testing.T) {
+// farAway is a longer way to a port of this computer.
+func farAway(t *testing.T, port int, delay time.Duration) int {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { listener.Close() })
+	carry := func(to, from net.Conn) {
+		defer to.Close()
+		piece := make([]byte, 4096)
+		for {
+			n, err := from.Read(piece)
+			if err != nil {
+				return
+			}
+			time.Sleep(delay)
+			if _, err := to.Write(piece[:n]); err != nil {
+				return
+			}
+		}
+	}
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			server, err := net.Dial("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
+			if err != nil {
+				conn.Close()
+				continue
+			}
+			go carry(server, conn)
+			go carry(conn, server)
+		}
+	}()
+	return listener.Addr().(*net.TCPAddr).Port
+}
+
+// A balancer is measured by the server that a connection would get, and not by its fallback: that one may be far away or dead.
+func TestLatencyOfTheBestServer(t *testing.T) {
 	if err := Setup(t.TempDir()); err != nil {
 		t.Fatal(err)
 	}
-	var asked atomic.Int32
-	site := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { asked.Add(1) }))
-	defer site.Close()
+	const far = 150 * time.Millisecond
 	vpn := newVPNServer(t)
+	farPort := farAway(t, vpn.port, far)
 	choosing := func(fallback string) *Server {
 		return readDocument(mustJSON(object{"remarks": fallback, "outbounds": []any{
 			object{"tag": "proxy-dead", "protocol": "socks", "settings": object{"address": "127.0.0.1", "port": 2}},
+			object{"tag": "proxy-far", "protocol": "socks", "settings": object{"address": "127.0.0.1", "port": farPort}},
 			object{"tag": "proxy-good", "protocol": "socks", "settings": object{"address": "127.0.0.1", "port": vpn.port}},
-		}, "observatory": object{"subjectSelector": []string{"proxy-good"}, "probeUrl": site.URL, "probeInterval": "10s"},
+		}, "observatory": object{"subjectSelector": []string{"proxy"}, "probeUrl": "http://probe.test/", "probeInterval": "10s", "enableConcurrency": true},
 			"routing": object{
 				"balancers": []any{object{"tag": "best", "selector": []string{"proxy"}, "strategy": object{"type": "leastPing"}, "fallbackTag": fallback}},
 				"rules":     []any{object{"type": "field", "network": "tcp,udp", "balancerTag": "best"}},
 			}})).Servers[0]
 	}
-	measure := func(servers ...*Server) map[int32]int32 {
-		got := &measured{ms: map[int32]int32{}}
-		_ = NewServerTest().Latency(nil, string(mustJSON(servers)), "http://x.test/", 3000, false, got)
-		return got.ms
-	}
-	if ms := measure(choosing("proxy-good"), socksServer(vpn.port)); ms[0] < 1 || ms[1] < 1 || asked.Load() != 0 {
-		t.Errorf("%v, asked %d times", ms, asked.Load())
-	}
+	servers := []*Server{choosing("proxy-far"), choosing("proxy-dead"), choosing("proxy-good"), socksServer(farPort), socksServer(1)}
+	got := &measured{ms: map[int32]int32{}}
 	begin := time.Now()
-	ms := measure(choosing("proxy-dead"), choosing("proxy-dead"), socksServer(vpn.port), socksServer(1))
-	if len(ms) != 4 || ms[0] < 1 || ms[1] < 1 || ms[2] < 1 || ms[3] != 0 {
-		t.Errorf("the best server is not the first: %v", ms)
+	_ = NewServerTest().Latency(nil, string(mustJSON(servers)), "http://x.test/", 3000, false, got)
+	took, ms := time.Since(begin), got.ms
+	if len(ms) != len(servers) || ms[3] < int32(far.Milliseconds()) || ms[4] != 0 {
+		t.Fatalf("the simple servers: %v", ms)
 	}
-	if took := time.Since(begin); took > 5*time.Second {
-		t.Errorf("a silent balancer holds up the check: %v", took)
-	}
-}
-
-func TestSpeedCurrentLifetime(t *testing.T) {
-	e := NewEngine(nil)
-	if e.CurrentSpeedTest() != nil {
-		t.Fatal("no active exit")
-	}
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	e.running = &running{ctx: ctx}
-	first := e.CurrentSpeedTest()
-	if first == nil || first.current != e.running {
-		t.Fatal("active exit not reused")
-	}
-	first.Cancel()
-	if ctx.Err() != nil {
-		t.Fatal("test stopped the VPN")
-	}
-	second := e.CurrentSpeedTest()
-	cancel()
-	if second.ctx.Err() == nil || e.CurrentSpeedTest() != nil {
-		t.Fatal("test outlived its VPN connection")
-	}
-}
-
-func TestMegabits(t *testing.T) {
-	for text, want := range map[string]float64{"12.50Mbps": 12.5, "1.50Gbps": 1500, "500.00Kbps": 0.5, "": 0, "N/A": 0} {
-		if got := megabits(text); got != want {
-			t.Errorf("%q: %v", text, got)
+	for i := range int32(3) {
+		if ms[i] < 1 || ms[i] >= int32(far.Milliseconds()) {
+			t.Errorf("%s: not the best server: %v", servers[i].Name, ms)
 		}
+	}
+	if took > 5*time.Second {
+		t.Errorf("a balancer holds up the check: %v", took)
 	}
 }
 

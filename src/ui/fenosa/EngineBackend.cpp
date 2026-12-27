@@ -72,29 +72,11 @@ namespace Fenosa {
             return own == Configs::sendHwid::keepDefault ? settings().sub_send_hwid : own == Configs::sendHwid::on;
         }
 
-        // "48.3 Mbps" as the core writes it.
-        QString localSpeed(QString text) {
-            if (text.isEmpty() || text == QLatin1String("N/A")) return {};
-            text.remove(' ').replace('.', ',');
-            const QChar gap(QChar::Nbsp);
-            return text.replace(QLatin1String("Gbps"), gap + QObject::tr("Гбит/с")).replace(QLatin1String("Mbps"), gap + QObject::tr("Мбит/с"))
-                .replace(QLatin1String("Kbps"), gap + QObject::tr("Кбит/с")).replace(QLatin1String("bps"), gap + QObject::tr("бит/с"));
-        }
-
-        QString speeds(const QString &down, const QString &up) {
-            QStringList parts;
-            if (const auto text = localSpeed(down); !text.isEmpty()) parts << QStringLiteral("↓ ") + text;
-            if (const auto text = localSpeed(up); !text.isEmpty()) parts << QStringLiteral("↑ ") + text;
-            return parts.join(QStringLiteral("  "));
-        }
-
         Server toServer(const Configs::ProfilesRepo::Brief &brief, bool favorite) {
             Server server;
             server.id = brief.id;
             server.name = brief.name.trimmed().isEmpty() ? QObject::tr("Сервер %1").arg(brief.id) : brief.name;
             server.latency = brief.latency;
-            server.speed = speeds(brief.dlSpeed, brief.ulSpeed);
-            server.downloadBps = Configs::BitsPerSecond(brief.dlSpeed);
             server.favorite = favorite;
             server = splitFlag(std::move(server));
             if (server.flag.isEmpty()) server.flag = flagFromName(server.name);
@@ -767,33 +749,16 @@ namespace Fenosa {
         if (m_test.kind != Test::Kind::None || tests->isRunning()) return emit notice(tr("Другая проверка ещё идёт."), Tone::Neutral);
         m_fastestGroup = connectFastest ? subscription() : -1;
         const auto fresh = std::make_shared<QSet<int>>();
-        m_test = {Test::Kind::Latency, 0, static_cast<int>(ids.size()), {}, {}, false};
+        m_test = {Test::Kind::Latency, 0, static_cast<int>(ids.size()), false};
         emit testChanged();
         tests->runUrlTests(ids, [guard = QPointer<EngineBackend>(this), ids, fresh] {
             runOnUiThread([guard, ids, fresh] {
-                if (guard) guard->finishTest(Test::Kind::Latency, ids, *fresh);
+                if (guard) guard->finishTest(ids, *fresh);
             });
         }, false, [fresh](const auto &profile) { fresh->insert(profile->id); });
     }
 
-    void EngineBackend::testSpeed(int id) {
-        const auto found = serversById({id});
-        if (found.isEmpty()) return;
-        auto *tests = Engine::host()->tests();
-        if (m_test.kind != Test::Kind::None || tests->isRunning()) return emit notice(tr("Другая проверка ещё идёт."), Tone::Neutral);
-        const auto fresh = std::make_shared<QSet<int>>();
-        m_test = {Test::Kind::Speed, 0, 1, found.first().name, {}, false};
-        emit testChanged();
-        const auto running = connection()->runningSnapshot();
-        const bool current = running != nullptr && running->id == id;
-        tests->runSpeedTests(current ? QList<int>{} : QList<int>{id}, current, [guard = QPointer<EngineBackend>(this), id, fresh] {
-            runOnUiThread([guard, id, fresh] {
-                if (guard) guard->finishTest(Test::Kind::Speed, {id}, *fresh);
-            });
-        }, false, [fresh](const auto &profile) { fresh->insert(profile->id); });
-    }
-
-    void EngineBackend::finishTest(Test::Kind kind, const QList<int> &ids, const QSet<int> &fresh) {
+    void EngineBackend::finishTest(const QList<int> &ids, const QSet<int> &fresh) {
         const bool stopped = m_test.stopping || Engine::host()->tests()->stopRequested();
         const int autoGroup = std::exchange(m_fastestGroup, -1);
         m_test = {};
@@ -803,14 +768,6 @@ namespace Fenosa {
         }
         emit testChanged();
         emit serversChanged(ids);
-        if (kind == Test::Kind::Speed) {
-            const auto found = serversById(ids);
-            if (stopped) emit notice(tr("Проверка скорости остановлена."), Tone::Neutral);
-            else if (!fresh.contains(ids.first())) emit notice(tr("Замер не завершён. Выберите доступный сервер и повторите проверку."), Tone::Bad);
-            else if (found.isEmpty() || found.first().speed.isEmpty()) emit notice(tr("Нет данных о скорости. Проверьте пинг или выберите другой сервер."), Tone::Bad);
-            else emit notice(tr("%1: %2").arg(found.first().name, found.first().speed), Tone::Good);
-            return;
-        }
         if (stopped) return emit notice(tr("Проверка задержки остановлена."), Tone::Neutral);
         int answered = 0, offline = 0, silent = 0;
         int best = -1, lowest = 0;
@@ -849,7 +806,7 @@ namespace Fenosa {
         {
             QMutexLocker lock(&m_liveLock);
             m_live = {};
-            m_live.kind = kind == Engine::TestKind::Latency ? Test::Kind::Latency : kind == Engine::TestKind::Speed ? Test::Kind::Speed : Test::Kind::None;
+            m_live.kind = kind == Engine::TestKind::Latency ? Test::Kind::Latency : Test::Kind::None;
             m_live.total = total;
         }
         queueTestUpdate();
@@ -893,21 +850,9 @@ namespace Fenosa {
             if (Engine::host()->tests()->isRunning() || m_test.kind == Test::Kind::None) return;
             m_test = {};
         } else {
-            live.target = m_test.target;
-            live.live = m_test.live;
             live.stopping = m_test.stopping;
-            // A speed test counts its server when it begins.
-            if (live.kind == Test::Kind::Speed) live.done = std::max(0, live.done - 1);
             m_test = live;
         }
-        emit testChanged();
-    }
-
-    void EngineBackend::speedSampled(const libcore::SpeedTestResult &result) {
-        if (m_test.kind != Test::Kind::Speed) return;
-        const QString live = speeds(QString::fromStdString(result.dl_speed.value()), QString::fromStdString(result.ul_speed.value()));
-        if (live.isEmpty() || live == m_test.live) return;
-        m_test.live = live;
         emit testChanged();
     }
 
@@ -924,7 +869,6 @@ namespace Fenosa {
         options.url = s.test_latency_url;
         options.timeoutMs = s.url_test_timeout_ms;
         options.parallel = s.test_concurrent;
-        options.speedMs = s.speed_test_timeout_ms;
         options.autoUpdate = s.sub_auto_update >= 5;
         options.updateMinutes = std::clamp(std::abs(s.sub_auto_update), 5, 525600);
         options.respectServerInterval = s.sub_respect_server_interval;
@@ -940,15 +884,12 @@ namespace Fenosa {
             return tr("Введите время ожидания от 0 до 60 000 мс.");
         if (options.parallel < 0 || options.parallel > 499)
             return tr("Введите число серверов от 0 до 499.");
-        if (options.speedMs < 1 || options.speedMs > 3600000)
-            return tr("Введите таймаут замера скорости от 1 до 3 600 000 мс.");
         if (options.updateMinutes < 5 || options.updateMinutes > 525600)
             return tr("Введите интервал автообновления от 5 до 525 600 минут.");
         const auto refusal = Engine::SettingsService::Update([&options](Configs::SettingsValues &v) {
             v.test_latency_url = options.url.trimmed();
             v.url_test_timeout_ms = options.timeoutMs;
             v.test_concurrent = options.parallel;
-            v.speed_test_timeout_ms = options.speedMs;
             v.sub_auto_update = options.autoUpdate ? options.updateMinutes : -options.updateMinutes;
             v.sub_respect_server_interval = options.respectServerInterval;
         });

@@ -58,7 +58,6 @@ public:
             if (s.flag.isEmpty()) s.flag = flagFromName(s.name);
             s.latency = latency[i % 16] > 0 ? latency[i % 16] + i / 16 * 7 : latency[i % 16];
             s.favorite = i < 2;
-            if (i == 0) { s.speed = "↓ 214 Мбит/с  ↑ 96 Мбит/с"; s.downloadBps = 214e6; }
             list.append(s);
         }
         subs[0].servers = count;
@@ -135,11 +134,6 @@ public:
         emit latencyPending(ids);
         emit testChanged();
     }
-    void testSpeed(int id) override {
-        tested = {id};
-        running.kind = Test::Kind::Speed;
-        emit testChanged();
-    }
     void stopTest() override { running = {}; emit latencyPending({}); emit testChanged(); }
     CheckOptions checks;
     CheckOptions checkOptions() const override { return checks; }
@@ -211,7 +205,6 @@ int main(int argc, char **argv) {
         fake.list[1].latency = 0;
         fake.list[2].latency = 12;
         fake.list[3].latency = -1;
-        fake.list[1].downloadBps = 1.5e9;
         fake.list[0].favorite = fake.list[1].favorite = false;
         Shell shell(&fake);
         auto *model = shell.home()->findChild<ServerList *>()->servers();
@@ -224,8 +217,6 @@ int main(int argc, char **argv) {
             return false;
         };
         if (model->shownIds() != QList<int>{3, 1, 2, 4}) qFatal("Incorrect initial latency order");
-        model->setOrder(ServerModel::Order::Download);
-        if (model->shownIds() != QList<int>{2, 1, 3, 4}) qFatal("Incorrect download order");
         model->setQuery("DE");
         if (model->rowCount() != 1 || !click("Самый быстрый") || !fake.automatic || fake.tested != QList<int>{1, 2, 3, 4})
             qFatal("Fastest did not request every server");
@@ -239,22 +230,16 @@ int main(int argc, char **argv) {
             qFatal("A ping result did not replace just its own indicator");
         fake.stopTest();
         if (model->hasPending()) qFatal("Pending indicators survived test cancellation");
-        if (model->order() != ServerModel::Order::Latency || model->shownIds() != QList<int>{4, 3, 1, 2})
+        if (model->shownIds() != QList<int>{4, 3, 1, 2})
             qFatal("Incorrect order after ping");
-        if (!click("Проверить скорость") || fake.running.kind != Test::Kind::Speed || fake.tested != QList<int>{fake.pick}
-            || QApplication::activeModalWidget() || QApplication::activePopupWidget()) qFatal("Speed did not start directly");
-        fake.stopTest();
 
-        // Favourites are pinned on top at once, whatever the results and the order.
+        // Favourites are pinned on top at once, whatever the results.
         fake.list[3].latency = -1;
         emit fake.serversReset();
         auto *view = shell.home()->findChild<ServerList *>();
         emit view->favoriteToggled(4, true);
         if (model->shownIds() != QList<int>{4, 3, 1, 2}) qFatal("A favourite is not above lower latency");
-        model->setOrder(ServerModel::Order::Download);
-        if (model->shownIds() != QList<int>{4, 2, 1, 3}) qFatal("A favourite is not above higher speed");
         emit view->favoriteToggled(1, true);
-        model->setOrder(ServerModel::Order::Latency);
         if (model->shownIds() != QList<int>{1, 4, 3, 2}) qFatal("Favourites are not sorted among themselves");
         emit view->favoriteToggled(1, false);
         emit view->favoriteToggled(4, false);
@@ -297,12 +282,11 @@ int main(int argc, char **argv) {
     shot("on-narrow", {720, 640}, 1, [](Fake &f) { f.connected(Proof::Answered); }, [&](Fake &f, Shell &) { flow(f); });
     shot("wide", {1600, 1000}, 2, [](Fake &f) { f.connected(Proof::Answered); f.now.mode = Mode::WholePc; f.now.restartNeeded = true; }, [&](Fake &f, Shell &) { flow(f); });
     shot("testing", normal, 2, [](Fake &f) {
-        f.running = {Test::Kind::Latency, 9, 24, "", "", false};
+        f.running = {Test::Kind::Latency, 9, 24, false};
         f.subs[0].updating = true;
     }, [](Fake &f, Shell &) {
         emit f.latencyPending({2, 3, 5, 6, 8, 9, 10, 11, 12, 14, 16, 18, 19, 20, 21});
     });
-    shot("speed", normal, 2, {}, [](Fake &f, Shell &) { f.testSpeed(1); });
     shot("search-empty", normal, 1, {}, [](Fake &, Shell &s) { s.home()->findChild<ServerList *>()->servers()->setQuery("марс"); s.home()->findChild<ServerList *>()->setEmptyText("Ничего не нашлось", "Попробуйте название страны или две буквы, например DE."); });
     shot("welcome", normal, 2, [](Fake &f) { f.subs.clear(); f.list.clear(); f.pick = -1; });
     shot("welcome-light", normal, 1, [](Fake &f) { f.subs.clear(); f.list.clear(); f.pick = -1; });
@@ -343,22 +327,21 @@ int main(int argc, char **argv) {
         for (auto *top : QApplication::topLevelWidgets())
             if (auto *found = qobject_cast<QDialog *>(top); found && found->isVisible()) dialog = found;
         if (!dialog) qFatal("Check settings dialog did not open");
-        QLineEdit *url = nullptr, *timeout = nullptr, *parallel = nullptr, *speed = nullptr, *minutes = nullptr;
+        QLineEdit *url = nullptr, *timeout = nullptr, *parallel = nullptr, *minutes = nullptr;
         QCheckBox *autoUpdate = nullptr, *respect = nullptr;
         for (auto *edit : dialog->findChildren<QLineEdit *>()) {
             const auto name = edit->accessibleName();
             if (name == QString::fromUtf8("Адрес для проверки")) url = edit;
             else if (name == QString::fromUtf8("Ждать ответ, мс")) timeout = edit;
             else if (name == QString::fromUtf8("Серверов одновременно")) parallel = edit;
-            else if (name == QString::fromUtf8("Таймаут замера скорости, мс")) speed = edit;
             else if (name == QString::fromUtf8("Интервал автообновления в минутах")) minutes = edit;
         }
         for (auto *check : dialog->findChildren<QCheckBox *>()) {
             if (check->text() == QString::fromUtf8("Обновлять все подписки автоматически")) autoUpdate = check;
             else if (check->text() == QString::fromUtf8("Учитывать интервал, который сообщает провайдер")) respect = check;
         }
-        if (!url || !timeout || !parallel || !speed || !minutes || !autoUpdate || !respect) qFatal("Check settings fields are missing");
-        if (url->text() != fake.checks.url || timeout->text() != "5000" || parallel->text() != "20" || speed->text() != "5000"
+        if (!url || !timeout || !parallel || !minutes || !autoUpdate || !respect) qFatal("Check settings fields are missing");
+        if (url->text() != fake.checks.url || timeout->text() != "5000" || parallel->text() != "20"
             || minutes->text() != "5" || !autoUpdate->isChecked() || respect->isChecked())
             qFatal("Check settings defaults are wrong");
         dialog->grab().save(out + "/checks.png");
@@ -373,13 +356,12 @@ int main(int argc, char **argv) {
         url->setText("https://example.com/ping");
         timeout->setText("7000");
         parallel->setText("12");
-        speed->setText("8000");
         minutes->setText("15");
         respect->setChecked(true);
         save->click();
         settle();
         if (fake.checks.url != "https://example.com/ping" || fake.checks.timeoutMs != 7000 || fake.checks.parallel != 12
-            || fake.checks.speedMs != 8000 || fake.checks.updateMinutes != 15 || !fake.checks.autoUpdate || !fake.checks.respectServerInterval)
+            || fake.checks.updateMinutes != 15 || !fake.checks.autoUpdate || !fake.checks.respectServerInterval)
             qFatal("Check settings were not saved");
         log << "Check settings dialog OK" << Qt::endl;
     }

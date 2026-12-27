@@ -121,6 +121,9 @@ namespace Fenosa {
         if (!settings().flag_tray) show();
         // Without an icon there would be no way to the window.
         else if (!m_tray->isShown()) showMinimized();
+#ifdef Q_OS_MACOS
+        else HideWindow(this); // the Dock shows every program that has started
+#endif
         DesktopShortcut::repair();
         if (isVisible() && !isMinimized()) QTimer::singleShot(700, this, &Window::offerShortcut);
 #ifdef Q_OS_MACOS
@@ -250,12 +253,11 @@ namespace Fenosa {
         event->ignore();
         const auto link = m_backend->status().link;
         const bool isConnected = link == Link::On || link == Link::Connecting;
-#ifdef Q_OS_MACOS
-        // The Dock brings the window back.
-        if (isConnected || m_tray->isShown()) return hide();
-#else
         if (m_tray->isShown()) return HideWindow(this);
-        // Closing the window should not cut the connection, and without an icon the taskbar is the only way back.
+        // Closing the window should not cut the connection, and without an icon the Dock or the taskbar is the only way back.
+#ifdef Q_OS_MACOS
+        if (isConnected) return hide();
+#else
         if (isConnected) return showMinimized();
 #endif
         leave(Engine::ExitReason::None, false);

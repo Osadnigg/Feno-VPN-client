@@ -120,7 +120,6 @@ namespace Fenosa {
                                           "M16.4 15A1.2 1.2 0 1 1 14 15A1.2 1.2 0 1 1 16.4 15Z"};
                 case Glyph::Block: return {"M20 12A8 8 0 1 1 4 12A8 8 0 1 1 20 12Z M6.4 6.4L17.6 17.6", nullptr};
                 case Glyph::Bolt: return {"M13 3.5L6 13.2H11.4L10.6 20.5L18 10.6H12.4Z", nullptr};
-                case Glyph::Sort: return {"M7.5 5V18.5 M4.5 15.5L7.5 18.5L10.5 15.5 M13.5 7H20 M13.5 12H18 M13.5 17H16", nullptr};
                 case Glyph::Dots: return {nullptr, "M7.4 12A1.5 1.5 0 1 1 4.4 12A1.5 1.5 0 1 1 7.4 12Z M13.5 12A1.5 1.5 0 1 1 10.5 12A1.5 1.5 0 1 1 13.5 12Z "
                                                    "M19.6 12A1.5 1.5 0 1 1 16.6 12A1.5 1.5 0 1 1 19.6 12Z"};
                 case Glyph::Folder: return {"M4 7.5A2 2 0 0 1 6 5.5H9.5L11.5 8H18A2 2 0 0 1 20 10V16.5A2 2 0 0 1 18 18.5H6A2 2 0 0 1 4 16.5Z", nullptr};

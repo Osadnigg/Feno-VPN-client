@@ -20,6 +20,10 @@ func TestURLTest(t *testing.T) {
 			if n == 1 {
 				time.Sleep(100 * time.Millisecond)
 			}
+		case "/unsteady":
+			if n < 4 {
+				time.Sleep(80 * time.Millisecond)
+			}
 		case "/once":
 			if n > 1 {
 				time.Sleep(time.Second)
@@ -44,12 +48,13 @@ func TestURLTest(t *testing.T) {
 		notLonger time.Duration // the result
 		over      time.Duration // the whole test
 	}{
-		{path: "/", requests: 2},
-		{path: "/slow-start", requests: 2, notLonger: 90 * time.Millisecond},
+		{path: "/", requests: 4},
+		{path: "/slow-start", requests: 4, notLonger: 90 * time.Millisecond},
+		{path: "/unsteady", requests: 4, notLonger: 70 * time.Millisecond},
 		{path: "/once", requests: 2, over: 250 * time.Millisecond},
 		{path: "/dead", error: "context deadline exceeded", requests: 1},
-		{path: "/moved", requests: 2},
-		{path: "/endless", requests: 2, over: 250 * time.Millisecond},
+		{path: "/moved", requests: 4},
+		{path: "/endless", requests: 4, over: 450 * time.Millisecond},
 	}
 	for _, test := range tests {
 		requests.Store(0)
@@ -95,33 +100,45 @@ func (o *observers) Wake(context.Context, string) bool {
 }
 
 func TestURLTestWakesObservers(t *testing.T) {
-	var works atomic.Bool
+	var delay atomic.Int64
 	world := newWorld(t, http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
-		if !works.Load() {
-			select {
-			case <-r.Context().Done():
-			case <-time.After(2 * time.Second):
-			}
+		select {
+		case <-r.Context().Done():
+		case <-time.After(time.Duration(delay.Load())):
 		}
 	}), noNames)
 	box := newTestBox(&outbound{tag: "exit", dial: world.dial})
-	const timeout = 600 * time.Millisecond
+	const (
+		timeout = 600 * time.Millisecond
+		quick   = 0
+		slow    = 80 * time.Millisecond
+		dead    = 2 * time.Second
+	)
 	for _, test := range []struct {
-		name                        string
-		works, blind, found, wanted bool
-		wakes                       int32
-		over                        time.Duration
+		name           string
+		blind, found   bool
+		before, after  time.Duration // how long the chosen server takes, blindly and with the observatory
+		wakes          int32
+		wanted         bool
+		atLeast, below time.Duration // the result
+		over           time.Duration // the whole test
 	}{
-		{name: "it answers at once", works: true, blind: true, wanted: true, over: 300 * time.Millisecond},
-		{name: "the balancer finds another server", blind: true, found: true, wanted: true, wakes: 1, over: 500 * time.Millisecond},
-		{name: "nothing to find", blind: true, wakes: 1, over: 400 * time.Millisecond},
-		{name: "no balancer", over: 900 * time.Millisecond},
+		{name: "the balancer finds a quicker server", blind: true, found: true, before: slow, after: quick, wakes: 1, wanted: true, below: slow, over: time.Second},
+		{name: "a connection gets a slower server", blind: true, found: true, before: quick, after: slow, wakes: 1, wanted: true, atLeast: slow, below: timeout, over: time.Second},
+		{name: "the balancer finds a dead server", blind: true, found: true, before: quick, after: dead, wakes: 1, wanted: true, below: slow, over: time.Second},
+		{name: "the observatory does not start", blind: true, before: quick, after: dead, wakes: 1, wanted: true, below: slow, over: 300 * time.Millisecond},
+		{name: "a silent balancer finds a server", blind: true, found: true, before: dead, after: quick, wakes: 1, wanted: true, below: slow, over: 500 * time.Millisecond},
+		{name: "nothing to find", blind: true, before: dead, after: dead, wakes: 1, over: 400 * time.Millisecond},
+		{name: "no balancer", before: dead, over: 900 * time.Millisecond},
 	} {
-		works.Store(test.works)
-		asleep := &observers{blind: map[string]bool{"exit": test.blind}, found: test.found, wake: func() { works.Store(test.found) }}
+		delay.Store(int64(test.before))
+		asleep := &observers{blind: map[string]bool{"exit": test.blind}, found: test.found, wake: func() { delay.Store(int64(test.after)) }}
 		result := BatchURLTest(t.Context(), box, []string{"exit"}, "http://a.fenosa-test.com/", 1, timeout, asleep)[0]
 		if took := result.Finished.Sub(result.Started); (result.Error == nil) != test.wanted || asleep.wakes.Load() != test.wakes || took > test.over {
 			t.Errorf("%s: %v, woken %d times, over after %v", test.name, result.Error, asleep.wakes.Load(), took)
+		}
+		if test.wanted && (result.Duration < test.atLeast || result.Duration >= test.below) {
+			t.Errorf("%s: %v", test.name, result.Duration)
 		}
 	}
 }
