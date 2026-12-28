@@ -409,7 +409,10 @@ class Phone:
         return tuple(data[at:at + 3])
 
     def open(self):
-        self.shell(f"am start -W -n {APP}/.MainActivity")
+        try:
+            self.adb("shell", f"am start -W -n {APP}/.MainActivity", timeout=40)
+        except subprocess.TimeoutExpired: # Android 8 can wait for ever, although Feno is there
+            pass
         time.sleep(1)
 
 
@@ -1333,6 +1336,7 @@ class Checks:
         p, news = self.phone, re.compile("^Доступна Feno")
         if not self.options.old:
             return print("    no older package to begin with: see --old")
+        p.adb("install", "-r", self.options.apk, timeout=1200) # a scenario before this one may have left the older one
         after = self.version()
         p.adb("uninstall", APP)
         if p.api < 23: # Android 5 remembers the app that is gone, and lets the new one open no VPN before a restart

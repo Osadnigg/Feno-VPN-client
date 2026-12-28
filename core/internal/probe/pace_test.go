@@ -25,22 +25,24 @@ func TestPace(t *testing.T) {
 	if got := places(); got != 2 {
 		t.Errorf("%d at first", got)
 	}
-	pace.Heard(2 * usualAnswer)
-	if got := places(); got != 2 {
-		t.Errorf("%d on a slow line", got)
-	}
-	for range 3 {
-		pace.Heard(usualAnswer)
-	}
-	if got := places(); got != 3 {
-		t.Errorf("%d on a usual line", got)
-	}
-	for range 3 {
-		pace.Heard(quickAnswer / 2)
-		pace.Heard(usualAnswer)
-	}
-	if got := places(); got != 5 {
-		t.Errorf("%d on a quick line", got)
+	for _, step := range []struct {
+		what   string
+		took   time.Duration
+		count  int
+		places int
+	}{
+		{"after the answer of a server next door", time.Millisecond, 1, 3},
+		{"on a slow line", 2 * usualAnswer, 3, 2},
+		{"on a usual line", usualAnswer, 4, 3},
+		{"on a quick line", quickAnswer, 8, 5},
+		{"on a line that has become slow", 2 * usualAnswer, 20, 2},
+	} {
+		for range step.count {
+			pace.Heard(step.took)
+		}
+		if got := places(); got != step.places {
+			t.Errorf("%d %s", got, step.what)
+		}
 	}
 }
 

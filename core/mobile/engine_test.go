@@ -430,7 +430,7 @@ func TestLatencyOfTheBestServer(t *testing.T) {
 	if err := Setup(t.TempDir()); err != nil {
 		t.Fatal(err)
 	}
-	const far = 100 * time.Millisecond // each way: a usual line, over which several balancers look around together
+	const far = 80 * time.Millisecond // each way: a quick line, over which the balancers look around together
 	vpn := newVPNServer(t)
 	farPort := farAway(t, vpn.port, far)
 	choosing := func(fallback string) *Server {
@@ -444,7 +444,8 @@ func TestLatencyOfTheBestServer(t *testing.T) {
 				"rules":     []any{object{"type": "field", "network": "tcp,udp", "balancerTag": "best"}},
 			}})).Servers[0]
 	}
-	servers := []*Server{choosing("proxy-far"), choosing("proxy-dead"), choosing("proxy-good"), socksServer(farPort), socksServer(1)}
+	servers := []*Server{choosing("proxy-far"), choosing("proxy-dead"), choosing("proxy-good"), socksServer(farPort), socksServer(1),
+		socksServer(farPort), socksServer(farPort)}
 	got := &measured{ms: map[int32]int32{}}
 	begin := time.Now()
 	_ = NewServerTest().Latency(nil, string(mustJSON(servers)), "http://x.test/", 3000, false, got)
