@@ -223,8 +223,7 @@ func TestWake(t *testing.T) {
 			t.Error("something else is awake: ", asked.Load())
 		}
 	}
-	// Over a quick line they look around side by side. Several servers may lead through one config. It wakes once, and all of them hear the same.
-	env.Heard(time.Millisecond)
+	// Several servers may lead through one config. It wakes once, and all of them hear the same.
 	begin := time.Now()
 	var wait sync.WaitGroup
 	for _, tag := range []string{"good", "good", "good", "bad"} {

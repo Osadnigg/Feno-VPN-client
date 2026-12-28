@@ -48,25 +48,41 @@ type Observers interface {
 	Blind(tag string) bool
 	// Wake starts the observatory and tells from when on the balancer knows its servers. If it is not ok, the balancer still chooses blindly.
 	Wake(ctx context.Context, tag string) (known time.Time, ok bool)
+	// Wakes is how many of them may be measured at once.
+	Wakes() *Pace
 	// Heard tells how long the first answer of an exit took, with the handshakes before it.
 	Heard(took time.Duration)
 }
 
 // BatchURLTest measures how long each exit takes to answer a request for url. It asks several times and takes the best one: the first request
-// also pays for the handshakes with the server. observers is nil when nobody sleeps.
+// also pays for the handshakes with the server. observers is nil when nobody sleeps. The balancers with a sleeping observatory come last: what it
+// asks around fills the line, and every other exit would seem slower than it is.
 func BatchURLTest(ctx context.Context, box Box, tags []string, url string, concurrency int, timeout time.Duration, observers Observers) []*URLTestResult {
 	if timeout <= 0 {
 		timeout = defaultRequestTimeout
 	}
 	test := urlTest{url, timeout, observers}
-	results := batch[URLTestResult]{
+	all := batch[URLTestResult]{
 		run: test.run,
 		fail: func(tag string, err error) *URLTestResult {
 			now := time.Now()
 			return &URLTestResult{Tag: tag, Error: err, Started: now, Finished: now}
 		},
 		publish: URLReporter.put,
-	}.start(ctx, box, tags, concurrencyOf(concurrency))
+	}
+	results := make([]*URLTestResult, len(tags))
+	for _, isBlind := range []bool{false, true} {
+		var some []string
+		var places []int
+		for i, tag := range tags {
+			if (observers != nil && observers.Blind(tag)) == isBlind {
+				some, places = append(some, tag), append(places, i)
+			}
+		}
+		for n, result := range all.start(ctx, box, some, concurrencyOf(concurrency)) {
+			results[places[n]] = result
+		}
+	}
 	URLReporter.drop(results)
 	return results
 }
@@ -75,8 +91,8 @@ func BatchURLTest(ctx context.Context, box Box, tags []string, url string, concu
 const FewSilent = 12
 
 // AskSilentAgain gives the silent exits among others that answered a second try, now that the others are done: all at once, with balancers
-// that ask dozens of servers each, can be too much for the line or for the provider. When nobody answered, it is the network, unless there is only one. A few go first:
-// when none of them answers either, the exits are dead, and the user would only wait longer for the rest.
+// that ask dozens of servers each, can be too much for the line or for the provider. When nobody answered, it is the network, unless there is
+// only one. A few go first: when none of them answers either, the exits are dead, and the user would only wait longer for the rest.
 func AskSilentAgain(ctx context.Context, box Box, results []*URLTestResult, url string, timeout time.Duration) {
 	var silent []int
 	for i, result := range results {
@@ -124,6 +140,10 @@ func (t urlTest) run(ctx context.Context, exit *exit) *URLTestResult {
 // ask wakes the observatory of a balancer first, and gives it the time that it needs on top.
 func (t urlTest) ask(ctx context.Context, exit *exit) (time.Duration, error) {
 	if t.observers != nil && t.observers.Blind(exit.tag) {
+		if !t.observers.Wakes().Take(ctx) {
+			return 0, ctx.Err()
+		}
+		defer t.observers.Wakes().Free()
 		if known, awake := t.observers.Wake(ctx, exit.tag); awake {
 			return t.measureAwake(ctx, exit, known)
 		}
@@ -132,7 +152,8 @@ func (t urlTest) ask(ctx context.Context, exit *exit) (time.Duration, error) {
 }
 
 // measureAwake measures a balancer that knows its servers only from a moment on. Until then it has its fallback, and the very first request goes
-// there. When that one is answered, the balancer is asked once more after the moment, because a connection leads to what it has found by then.
+// there. When that one is answered, the balancer is asked once more after the moment, because a connection leads to what it has found by then,
+// and because the observatory has filled the line meanwhile.
 // Otherwise it is asked again and again, and the first answer counts: only a new connection gets a server that has been found in the meantime,
 // and a dead fallback may refuse at once or keep a request waiting for ever.
 func (t urlTest) measureAwake(ctx context.Context, exit *exit, known time.Time) (time.Duration, error) {
@@ -180,7 +201,7 @@ func (t urlTest) measureAwake(ctx context.Context, exit *exit, known time.Time) 
 				if problem == nil {
 					problem = got.err
 				}
-			case got.blind && time.Now().Before(known):
+			case got.blind:
 				fallback = max(got.took, 1)
 			default:
 				return got.took, nil

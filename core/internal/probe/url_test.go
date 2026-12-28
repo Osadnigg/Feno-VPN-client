@@ -101,6 +101,8 @@ func (o *observers) Blind(tag string) bool { return o.blind[tag] }
 
 func (o *observers) Heard(time.Duration) { o.heard.Add(1) }
 
+func (o *observers) Wakes() *Pace { return WakePace() }
+
 func (o *observers) Wake(context.Context, string) (time.Time, bool) {
 	o.wakes.Add(1)
 	if o.wake != nil {

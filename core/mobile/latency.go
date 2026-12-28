@@ -104,7 +104,21 @@ type latencyRound struct {
 	silent   []*entry      // wait for the second try
 }
 
+// run measures the balancers after all others: see probe.BatchURLTest.
 func (r *latencyRound) run(entries []*entry) {
+	var plain, balancers []*entry
+	for _, e := range entries {
+		if e.server != nil && choosesItself(e.server) {
+			balancers = append(balancers, e)
+		} else {
+			plain = append(plain, e)
+		}
+	}
+	r.inGroups(plain)
+	r.inGroups(balancers)
+}
+
+func (r *latencyRound) inGroups(entries []*entry) {
 	var wait sync.WaitGroup
 	groups := make(chan struct{}, groupsAtOnce)
 	for group := range slices.Chunk(entries, groupSize) {
@@ -181,7 +195,8 @@ func (r *latencyRound) group(entries []*entry) {
 	for i, e := range entries {
 		servers[i] = e.server
 	}
-	bench := newBench(r.platform, servers, r.mozilla, r.wakes, r.heard)
+	bench := newBench(r.platform, servers, r.mozilla)
+	bench.round = r
 	defer bench.close()
 	ask := func(i int, observers probe.Observers) (int32, error) {
 		return milliseconds(probe.BatchURLTest(r.ctx, bench.box, []string{strconv.Itoa(i)}, r.address, 1, r.timeout, observers)[0])
@@ -223,10 +238,10 @@ type bench struct {
 	names  xray.BoxContext // Xray looks up its servers through the box, as it does for a connection
 	usable []bool
 	asleep map[string]int // the places in xray of those whose observatory sleeps
-	heard  func(took time.Duration)
+	round  *latencyRound
 }
 
-// Blind, Wake and Heard are for the test: see probe.Observers.
+// Blind, Wake, Wakes and Heard are for the test: see probe.Observers.
 func (b *bench) Blind(tag string) bool {
 	_, asleep := b.asleep[tag]
 	return asleep
@@ -236,7 +251,9 @@ func (b *bench) Wake(ctx context.Context, tag string) (time.Time, bool) {
 	return b.xray.Wake(ctx, b.asleep[tag])
 }
 
-func (b *bench) Heard(took time.Duration) { b.heard(took) }
+func (b *bench) Wakes() *probe.Pace { return b.round.wakes }
+
+func (b *bench) Heard(took time.Duration) { b.round.heard(took) }
 
 func (b *bench) close() {
 	b.xray.Close()
@@ -246,7 +263,7 @@ func (b *bench) close() {
 }
 
 // startXray returns the ways into the servers that need Xray. Their observatories sleep.
-func (b *bench) startXray(servers []*Server, wakes *probe.Pace) []*bridge {
+func (b *bench) startXray(servers []*Server) []*bridge {
 	ways, err := newBridges(len(servers))
 	if err != nil {
 		ways = make([]*bridge, len(servers))
@@ -264,7 +281,7 @@ func (b *bench) startXray(servers []*Server, wakes *probe.Pace) []*bridge {
 		}
 	}
 	var problems []error
-	b.xray, problems = xray.StartProbes(configs, xray.Preparer(nil, lookups, b.names.Get), true, wakes)
+	b.xray, problems = xray.StartProbes(configs, xray.Preparer(nil, lookups, b.names.Get), true)
 	for n, problem := range problems {
 		if problem != nil {
 			ways[places[n]] = nil
@@ -276,13 +293,13 @@ func (b *bench) startXray(servers []*Server, wakes *probe.Pace) []*bridge {
 	return ways
 }
 
-func newBench(platform Platform, servers []*Server, mozilla bool, wakes *probe.Pace, heard func(time.Duration)) *bench {
+func newBench(platform Platform, servers []*Server, mozilla bool) *bench {
 	servers = allThroughXray(servers)
 	if platform != nil {
 		platform = quiet{platform}
 	}
-	b := &bench{usable: make([]bool, len(servers)), asleep: make(map[string]int), heard: heard}
-	ways := b.startXray(servers, wakes)
+	b := &bench{usable: make([]bool, len(servers)), asleep: make(map[string]int)}
+	ways := b.startXray(servers)
 	var outbounds, endpoints []object
 	for i, server := range servers {
 		if server != nil && len(server.Xray) > 0 && ways[i] == nil {

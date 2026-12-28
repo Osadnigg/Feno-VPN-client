@@ -97,7 +97,8 @@ class ExitHandler(socketserver.BaseRequestHandler):
         ways = {}
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as door:
             door.bind(("0.0.0.0", 0))
-            self.request.sendall(b"\5\0\0\1" + socket.inet_aton(self.request.getsockname()[0]) + struct.pack(">H", door.getsockname()[1]))
+            # An emulator knows this computer by another address than its own, and 0.0.0.0 stands for the one that it has asked.
+            self.request.sendall(b"\5\0\0\1\0\0\0\0" + struct.pack(">H", door.getsockname()[1]))
             while True:
                 ready, _, _ = select.select([self.request, door, *ways], [], [], 60)
                 if not ready or self.request in ready:
@@ -549,6 +550,7 @@ class Checks:
         time.sleep(3)
         p.wait("Проверить задержку", 60)
         seen, words = {}, set()
+        lines = self.WORDS if len(self.provider.links) > 1 else {"Простой сервер": "SOCKS"}
         for _ in range(4):
             nodes = p.look()
             words |= {n["text"] for n in nodes}
@@ -556,7 +558,7 @@ class Checks:
                 found = re.match(r"(.+?), (?:.+, )?(\d+ мс|нет ответа)$", node["about"])
                 if found:
                     seen[found[1]] = found[2]
-            missing = {name: line for name, line in self.WORDS.items() if line not in words}
+            missing = {name: line for name, line in lines.items() if line not in words}
             if len(seen) >= len(self.provider.links) and not missing: # the line of a row at the edge can still be hidden
                 break
             p.swipe_up()

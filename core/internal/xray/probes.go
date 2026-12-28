@@ -27,22 +27,15 @@ type Probes struct {
 
 	waking []sync.Mutex // one per config
 	awake  []time.Time  // when its observatory has looked around; zero while it sleeps
-	pace   Pace
-}
-
-// Pace says how many configs may look around together: see probe.Pace. One may have dozens of servers and asks all of them.
-type Pace interface {
-	Take(ctx context.Context) bool
-	Free()
 }
 
 // StartProbes starts one probe per config. errs has the reason for every config that did not start. With quiet the
 // observatories stay asleep, and balancers take what they take before anything is known.
-func StartProbes(configs []string, prepare func(*core.Instance) error, quiet bool, pace Pace) (probes *Probes, errs []error) {
+func StartProbes(configs []string, prepare func(*core.Instance) error, quiet bool) (probes *Probes, errs []error) {
 	count := len(configs)
 	probes = &Probes{
 		configs: configs, prepare: prepare, instances: make([]*core.Instance, count), asleep: make([]bool, count),
-		waking: make([]sync.Mutex, count), awake: make([]time.Time, count), pace: pace,
+		waking: make([]sync.Mutex, count), awake: make([]time.Time, count),
 	}
 	errs = make([]error, count)
 	startAll(count, func(i int) bool {
@@ -86,11 +79,7 @@ func (p *Probes) Wake(ctx context.Context, i int) (known time.Time, ok bool) {
 	if !p.awake[i].IsZero() {
 		return p.awake[i], true
 	}
-	if !p.pace.Take(ctx) {
-		return time.Time{}, false
-	}
-	if p.instances[i] == nil {
-		p.pace.Free()
+	if ctx.Err() != nil || p.instances[i] == nil {
 		return time.Time{}, false
 	}
 	_ = p.instances[i].Close() // it has the ports
@@ -100,12 +89,10 @@ func (p *Probes) Wake(ctx context.Context, i int) (known time.Time, ok bool) {
 		if quiet, err := parse(p.configs[i]); err == nil && sendToSleep(quiet) {
 			p.instances[i], _ = startProbe(quiet, p.prepare)
 		}
-		p.pace.Free()
 		return time.Time{}, false
 	}
 	p.instances[i] = instance
 	p.awake[i] = time.Now().Add(observationTime)
-	time.AfterFunc(observationTime, p.pace.Free)
 	return p.awake[i], true
 }
 

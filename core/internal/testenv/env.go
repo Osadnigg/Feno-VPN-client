@@ -23,6 +23,7 @@ type Env[B probe.Box] struct {
 
 	closeBox func() // nil for a box that belongs to somebody else
 	xray     instances
+	wakes    *probe.Pace
 }
 
 // The tests of a batch ask its environment which exits have a balancer that chooses blindly.
@@ -66,7 +67,7 @@ type Request struct {
 // start, only the tags that lead to it fail.
 func Prepare[B probe.Box](request Request, egress func() (string, uint32),
 	build func(publish func(context.Context)) (B, func(), error)) (*Env[B], error) {
-	env := &Env[B]{Tags: request.Tags}
+	env := &Env[B]{Tags: request.Tags, wakes: probe.WakePace()}
 	ready := false
 	defer func() {
 		if !ready {
@@ -120,10 +121,12 @@ func (e *Env[B]) Wake(ctx context.Context, tag string) (known time.Time, ok bool
 	return known, ok
 }
 
-// Heard lets more balancers look around at once on a quick line.
+// Wakes is how many balancers may look around at once: more over a quick line.
+func (e *Env[B]) Wakes() *probe.Pace { return e.wakes }
+
 func (e *Env[B]) Heard(took time.Duration) {
-	if e.xray.wakes != nil {
-		e.xray.wakes.Heard(took)
+	if e.wakes != nil {
+		e.wakes.Heard(took)
 	}
 }
 
@@ -145,7 +148,6 @@ func (e *Env[B]) sleepers(tag string) []int {
 type instances struct {
 	generated *core.Instance
 	complete  *xray.Probes
-	wakes     *probe.Pace
 	asleep    map[netip.AddrPort]int // the bridges in front of the complete configs with a sleeping observatory
 }
 
@@ -158,8 +160,7 @@ func (i *instances) start(request Request, prepare xray.Prepare) (failed map[net
 		}
 	}
 	var reasons []error
-	i.wakes = probe.WakePace()
-	i.complete, reasons = xray.StartProbes(request.XrayFullConfigs, prepare, request.QuietObservers, i.wakes)
+	i.complete, reasons = xray.StartProbes(request.XrayFullConfigs, prepare, request.QuietObservers)
 	failed = make(map[netip.AddrPort]error)
 	for n, reason := range reasons {
 		if reason == nil {
