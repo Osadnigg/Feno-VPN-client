@@ -1055,7 +1055,7 @@ namespace FenosaRouting {
                 addButton->setObjectName("primary");
                 sites = new QPlainTextEdit;
                 sites->setTabChangesFocus(true);
-                sites->setPlaceholderText(tr("example.com\nМожно вставить сразу много и в любом виде: ссылки, домены, IP-адреса."));
+                sites->setPlaceholderText(tr("example.com, ссылка или IP\nМожно сразу много, через пробел или с новой строки"));
                 sites->setAccessibleName(tr("Адреса сайтов"));
                 connect(sites, &QPlainTextEdit::textChanged, this, [this] { unread.clear(); });
                 sites->setFixedHeight(fontMetrics().height() * 3 + 34);
