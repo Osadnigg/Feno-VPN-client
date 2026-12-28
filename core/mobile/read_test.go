@@ -282,18 +282,18 @@ func TestSites(t *testing.T) {
 // The same texts as in tst_validation.cpp.
 func TestPastedSites(t *testing.T) {
 	for text, want := range map[string][2]string{
-		"https://chatgpt.com":                               {"chatgpt.com", ""},
-		"chatgpt.com, openai.com;claude.ai  x.com":          {"chatgpt.com openai.com claude.ai x.com", ""},
-		"https://www.chatgpt.com/ chatgpt.com":              {"chatgpt.com", ""},
+		"https://chatgpt.com":                                                   {"chatgpt.com", ""},
+		"chatgpt.com, openai.com;claude.ai  x.com":                              {"chatgpt.com openai.com claude.ai x.com", ""},
+		"https://www.chatgpt.com/ chatgpt.com":                                  {"chatgpt.com", ""},
 		"1. «chatgpt.com»\n2) \"openai.com\".\r\n• <https://x.com/a>\n- *.t.me": {"chatgpt.com openai.com x.com t.me", ""},
-		"https://maps.example.com/@55.7,37.6,index.html":    {"maps.example.com", ""},
-		"https://a.example.com/x,https://b.example.com/y":   {"a.example.com b.example.com", ""},
-		"https://a.example.com/x,b.example.com":             {"a.example.com b.example.com", ""},
-		"https://a.example.com/,b.example.com":              {"a.example.com b.example.com", ""},
-		"\ufeffchatgpt.com\u200b\u00a0[openai.com]":         {"chatgpt.com openai.com", ""},
-		"1.2.3.4,10.1.2.3/8 [2001:db8::1] 2001:db8::":       {"1.2.3.4 10.0.0.0/8 2001:db8::1 2001:db8::", ""},
-		"chatgpt.com привет me@example.com 1.2.3.4/99":      {"chatgpt.com", "привет me@example.com 1.2.3.4/99"},
-		"[ChatGPT](https://chatgpt.com/), [x.com](x.com)":   {"chatgpt.com x.com", ""},
+		"https://maps.example.com/@55.7,37.6,index.html":                        {"maps.example.com", ""},
+		"https://a.example.com/x,https://b.example.com/y":                       {"a.example.com b.example.com", ""},
+		"https://a.example.com/x,b.example.com":                                 {"a.example.com b.example.com", ""},
+		"https://a.example.com/,b.example.com":                                  {"a.example.com b.example.com", ""},
+		"\ufeffchatgpt.com\u200b\u00a0[openai.com]":                             {"chatgpt.com openai.com", ""},
+		"1.2.3.4,10.1.2.3/8 [2001:db8::1] 2001:db8::":                           {"1.2.3.4 10.0.0.0/8 2001:db8::1 2001:db8::", ""},
+		"chatgpt.com привет me@example.com 1.2.3.4/99":                          {"chatgpt.com", "привет me@example.com 1.2.3.4/99"},
+		"[ChatGPT](https://chatgpt.com/), [x.com](x.com)":                       {"chatgpt.com x.com", ""},
 		"  , ; - \n": {"", ""},
 	} {
 		got := sites(text, false)
