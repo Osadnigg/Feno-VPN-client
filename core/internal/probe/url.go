@@ -25,7 +25,8 @@ const (
 	warmRequests = 3
 	warmTime     = 500 * time.Millisecond
 
-	// askAgainAfter is the pause before a balancer that has just woken and does not answer is asked again.
+	// askAgainAfter is the pause before a balancer that has just woken and does not answer is asked again. Each further pause is twice as long:
+	// on a slow line the answer may be on its way.
 	askAgainAfter = 700 * time.Millisecond
 )
 
@@ -47,6 +48,8 @@ type Observers interface {
 	Blind(tag string) bool
 	// Wake starts the observatory and tells from when on the balancer knows its servers. If it is not ok, the balancer still chooses blindly.
 	Wake(ctx context.Context, tag string) (known time.Time, ok bool)
+	// Heard tells how long the first answer of an exit took, with the handshakes before it.
+	Heard(took time.Duration)
 }
 
 // BatchURLTest measures how long each exit takes to answer a request for url. It asks several times and takes the best one: the first request
@@ -68,26 +71,39 @@ func BatchURLTest(ctx context.Context, box Box, tags []string, url string, concu
 	return results
 }
 
-// fewSilent is how many silent exits are asked again at most.
-const fewSilent = 20
+// FewSilent is how many silent exits are asked again at first.
+const FewSilent = 12
 
-// AskSilentAgain gives a few silent exits among others that answered a second try, now that the others are done: all at once, with balancers
-// that ask dozens of servers each, can be too much for the line or for the provider. When nobody answered, it is the network, and when many did
-// not, the user would only wait longer.
+// AskSilentAgain gives the silent exits among others that answered a second try, now that the others are done: all at once, with balancers
+// that ask dozens of servers each, can be too much for the line or for the provider. When nobody answered, it is the network, unless there is only one. A few go first:
+// when none of them answers either, the exits are dead, and the user would only wait longer for the rest.
 func AskSilentAgain(ctx context.Context, box Box, results []*URLTestResult, url string, timeout time.Duration) {
-	var tags []string
-	var places []int
+	var silent []int
 	for i, result := range results {
 		if result.Error != nil && !errors.Is(result.Error, ErrTestAborted) {
-			tags, places = append(tags, result.Tag), append(places, i)
+			silent = append(silent, i)
 		}
 	}
-	if len(tags) == 0 || len(tags) == len(results) || len(tags) > fewSilent || ctx.Err() != nil {
+	if len(silent) == len(results) && len(silent) > 1 {
 		return
 	}
-	for n, again := range BatchURLTest(ctx, box, tags, url, len(tags), timeout, nil) {
-		if again.Error == nil {
-			results[places[n]] = again
+	first, rest := FewFirst(silent, FewSilent)
+	for _, places := range [][]int{first, rest} {
+		if len(places) == 0 || ctx.Err() != nil {
+			return
+		}
+		tags := make([]string, len(places))
+		for n, place := range places {
+			tags[n] = results[place].Tag
+		}
+		answered := false
+		for n, again := range BatchURLTest(ctx, box, tags, url, FewSilent, timeout, nil) {
+			if again.Error == nil {
+				results[places[n]], answered = again, true
+			}
+		}
+		if !answered {
+			return
 		}
 	}
 }
@@ -141,7 +157,8 @@ func (t urlTest) measureAwake(ctx context.Context, exit *exit, known time.Time) 
 			<-answers
 		}
 	}()
-	again := time.NewTicker(askAgainAfter)
+	pause := askAgainAfter
+	again := time.NewTimer(pause)
 	defer again.Stop()
 	moment := time.NewTimer(time.Until(known))
 	defer moment.Stop()
@@ -170,8 +187,11 @@ func (t urlTest) measureAwake(ctx context.Context, exit *exit, known time.Time) 
 			}
 		case <-moment.C:
 			ask(false)
-			again.Reset(askAgainAfter)
+			pause = askAgainAfter
+			again.Reset(pause)
 		case <-again.C:
+			pause *= 2
+			again.Reset(pause)
 			if (fallback == 0 || !time.Now().Before(known)) && time.Until(end) > shortWait {
 				ask(false)
 			}
@@ -195,6 +215,9 @@ func (t urlTest) measure(ctx context.Context, exit *exit, timeout time.Duration)
 	took, err := timeRequest(ctx, client, t.url, first, true)
 	if err != nil {
 		return 0, err
+	}
+	if t.observers != nil {
+		t.observers.Heard(took)
 	}
 	begin := time.Now()
 	for left := warmRequests - 1; left >= 0 && time.Since(begin) < warmTime; left-- {

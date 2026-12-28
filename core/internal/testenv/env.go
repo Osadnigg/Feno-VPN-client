@@ -120,6 +120,13 @@ func (e *Env[B]) Wake(ctx context.Context, tag string) (known time.Time, ok bool
 	return known, ok
 }
 
+// Heard lets more balancers look around at once on a quick line.
+func (e *Env[B]) Heard(took time.Duration) {
+	if e.xray.wakes != nil {
+		e.xray.wakes.Heard(took)
+	}
+}
+
 // sleepers are the places of the complete configs behind the tag that have started with a sleeping observatory.
 func (e *Env[B]) sleepers(tag string) []int {
 	if len(e.xray.asleep) == 0 {
@@ -138,6 +145,7 @@ func (e *Env[B]) sleepers(tag string) []int {
 type instances struct {
 	generated *core.Instance
 	complete  *xray.Probes
+	wakes     *probe.Pace
 	asleep    map[netip.AddrPort]int // the bridges in front of the complete configs with a sleeping observatory
 }
 
@@ -150,7 +158,8 @@ func (i *instances) start(request Request, prepare xray.Prepare) (failed map[net
 		}
 	}
 	var reasons []error
-	i.complete, reasons = xray.StartProbes(request.XrayFullConfigs, prepare, request.QuietObservers)
+	i.wakes = probe.NewPace(probe.SomeWakes, probe.AllWakes)
+	i.complete, reasons = xray.StartProbes(request.XrayFullConfigs, prepare, request.QuietObservers, i.wakes)
 	failed = make(map[netip.AddrPort]error)
 	for n, reason := range reasons {
 		if reason == nil {

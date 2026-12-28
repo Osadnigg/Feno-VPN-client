@@ -114,6 +114,9 @@ class ExitHandler(socketserver.BaseRequestHandler):
                             continue
                         port, = struct.unpack(">H", rest[:2])
                         self.server.note(f"udp {host}:{port}")
+                        if port == 7: # the old service that sends everything back
+                            door.sendto(data, client)
+                            continue
                         way = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
                         way.connect((host, port))
                         way.send(rest[2:])
@@ -132,6 +135,7 @@ class Provider(http.server.ThreadingHTTPServer):
         self.configs = None # whole configurations of Xray, which only Happ gets
         self.is_picky = False # answers other apps than Feno with an error
         self.release, self.package, self.taken = None, None, [] # what stands for the latest release of GitHub: a version, a file, and who took what
+        self.hold = 0 # so many seconds the package takes
         super().__init__(("127.0.0.1", port), ProviderHandler)
         threading.Thread(target=self.serve_forever, daemon=True).start()
 
@@ -176,7 +180,13 @@ class ProviderHandler(http.server.BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Length", str(len(answer)))
         self.end_headers()
-        self.wfile.write(answer)
+        if name in names and self.server.hold:
+            piece = len(answer) // 40 + 1
+            for begin in range(0, len(answer), piece):
+                self.wfile.write(answer[begin:begin + piece])
+                time.sleep(self.server.hold / 40)
+        else:
+            self.wfile.write(answer)
 
     def log_message(self, *_):
         pass
@@ -442,6 +452,20 @@ class Checks:
                 return
         raise Failed("no answer with HTTPS")
 
+    def datagrams(self, who):
+        """UDP goes through the VPN there and back."""
+        mark = uuid.uuid4().hex[:12]
+        self.phone.shell(f"am start -S -n {PROBE}.{who}/{PROBE}.Ask --es udp {mark}")
+        for _ in range(int(30 * self.phone.slow)):
+            time.sleep(0.5)
+            found = re.search(mark + r" udp (\d+)", self.phone.shell("logcat -d -s FenoProbe:I"))
+            if found:
+                print(f"    {who} → UDP: {found[1]} of 20 have come back", flush=True)
+                if int(found[1]) < 10 or not self.exit.saw("udp 1.1.1.1:7"):
+                    break
+                return
+        raise Failed("UDP does not go through the VPN")
+
     def goes(self, who, site, way):
         got = self.ask(who, site)
         if got != way or way == "vpn" and self.answer.startswith("no"):
@@ -544,6 +568,67 @@ class Checks:
         if missing:
             raise Failed(f"not below the names: {missing}")
 
+    def measured(self):
+        """Lets Feno ask all servers, and returns how many of the first ones on the list have answered, and what has gone through the VPN for it."""
+        p = self.phone
+        p.open()
+        self.page("Подключение")
+        self.to_the_top()
+        before = len(self.exit.seen)
+        p.tap("Проверить задержку", wait=3)
+        p.wait("Проверить задержку", 90)
+        rows = {}
+        for _ in range(4):
+            for node in p.look():
+                found = re.match(r"(.+?), (?:.+, )?(\d+ мс|нет ответа)$", node["about"])
+                if found:
+                    rows[found[1]] = found[2].endswith("мс")
+            p.swipe_up()
+        self.to_the_top()
+        own = [line for line in self.exit.seen[before:] if re.search(re.escape(self.options.host) + r":(1080|90\d\d)", line)]
+        return sum(rows.values()), len(rows), own
+
+    def honest(self):
+        """The latency is that of the server itself: the check goes past Feno's VPN. Behind the VPN of another app Feno says so, and works after it."""
+        p = self.phone
+        self.page("Подключение")
+        self.pick("Простой сервер")
+        self.to_the_top()
+        if p.find("Подключиться"):
+            p.tap("Подключиться", wait=1.5)
+            self.consent()
+        self.connected(40)
+        self.goes("one", "example.com", "vpn")
+        good, count, own = self.measured()
+        print(f"    with the VPN of Feno: {good} of {count} have answered, through the VPN went {own}")
+        if good != count or not count or own:
+            raise Failed("the check does not go past the VPN")
+        p.shell(f"appops set {PROBE}.two ACTIVATE_VPN allow", check=False)
+        mark = uuid.uuid4().hex[:12]
+        p.shell(f"am start -S -n {PROBE}.two/{PROBE}.Ask --es vpn {mark}")
+        time.sleep(4)
+        if f"{mark} vpn starts" not in p.shell("logcat -d -s FenoProbe:I"):
+            return print("    this Android does not let the other app open its VPN by itself")
+        p.open()
+        p.wait("Отключено", 20)
+        self.to_the_top()
+        p.tap("Проверить задержку", wait=1)
+        p.shot("behind-another-vpn")
+        p.wait("Проверить задержку", 90)
+        said = [line for line in self.journal() if "VPN другого приложения" in line]
+        print("    behind the VPN of another app: " + (said[-1] if said else "nothing is said"))
+        if p.api >= 23 and not said:
+            raise Failed("Feno does not tell of the other VPN")
+        self.page("Подключение")
+        self.to_the_top()
+        p.tap("Подключиться", wait=1.5)
+        self.consent()
+        self.connected(40)
+        good, count, own = self.measured()
+        print(f"    after the VPN of another app: {good} of {count} have answered, through the VPN went {own}")
+        if good != count or not count or own:
+            raise Failed("the check does not work after another VPN")
+
     def group(self):
         """The toolbar leads directly to the server list, even after restarting."""
         p = self.phone
@@ -587,6 +672,7 @@ class Checks:
         self.goes("one", "example.com", "vpn")
         self.goes("two", "example.org", "vpn")
         self.secure("one")
+        self.datagrams("one")
 
     def consent(self):
         p = self.phone
@@ -1173,8 +1259,11 @@ class Checks:
         """Sets the clock of the phone forward."""
         p = self.phone
         p.adb("root", check=False)
-        time.sleep(2)
-        p.adb("wait-for-device")
+        for _ in range(20): # the bridge starts anew, and forgets the way to the provider
+            time.sleep(2)
+            p.adb("wait-for-device")
+            if "uid=0" in p.shell("id", check=False):
+                break
         p.adb("reverse", "tcp:8000", "tcp:8000")
         p.shell("settings put global auto_time 0", check=False)
         wanted = int(p.shell("date +%s")) + int(hours * 3600)
@@ -1321,7 +1410,8 @@ class Checks:
     def first_update(self):
         """Somebody updates who has never let Feno install anything: Feno asks for that first, and goes on after Android has closed it.
 
-        Up to Android 11 the system asks once more. The user says no there, changes their mind, and the file is not loaded again."""
+        Up to Android 11 the system asks once more. The user loses sight of the question, says no to it, changes their mind, and the file is not
+        loaded again."""
         p, news = self.phone, re.compile("^Доступна Feno")
         if not self.options.old:
             return print("    no older package to begin with: see --old")
@@ -1331,7 +1421,7 @@ class Checks:
         p.adb("uninstall", APP)
         p.adb("install", self.options.old, timeout=1200)
         before = self.version()
-        self.provider.release, self.provider.package, self.provider.taken = after, self.options.apk, []
+        self.provider.release, self.provider.package, self.provider.taken, self.provider.hold = after, self.options.apk, [], 12
         alive = lambda: p.shell(f"pidof {APP}", check=False)
         ours = lambda n: n["app"] == APP and n["text"]
         go = lambda n: n["kind"] == "Button" and re.match("(Update|Install|Обновить|Установить)$", n["text"], re.I) and n["app"] != APP
@@ -1348,7 +1438,7 @@ class Checks:
         closed = not alive()
         p.back()
         time.sleep(4)
-        if not p.find(ours):
+        if not p.find(ours) and not p.find(go):
             print("    Feno is not in sight after the settings, so the user opens it")
             p.open()
         p.wait(lambda n: n["app"] == APP and re.match("(Обновление Feno продолжается|Загрузка Feno|Устанавливаем Feno)", n["text"]), 60) # it goes on by itself
@@ -1356,6 +1446,15 @@ class Checks:
         if p.api < 31:
             p.wait(go, 120)
             p.shot("first-update-question")
+            p.shell("input keyevent 3")
+            time.sleep(2)
+            p.open()
+            node = p.wait(lambda n: go(n) or n["text"] == "Продолжить", 20)
+            print("    after a way out and in " + ("Feno reminds of the question" if node["text"] == "Продолжить" else "the question is still there"))
+            p.shot("first-update-reminder")
+            if node["text"] == "Продолжить":
+                p.tap(node, wait=2)
+                p.wait(go, 20)
             p.tap(lambda n: n["kind"] == "Button" and re.match("(Cancel|Отмена)$", n["text"], re.I) and n["app"] != APP, wait=3)
             if not p.find(ours):
                 p.open()
@@ -1444,7 +1543,7 @@ def main():
         print(phone.adb("install", "-r", package, timeout=1200).strip().splitlines()[-1], os.path.basename(package), flush=True)
     phone.adb("reverse", "tcp:8000", "tcp:8000")
     checks = Checks(phone, exit_server, provider, options)
-    every = ["start", "latency", "group", "connect", "protocols", "auto", "crowd", "steady", "switches", "without_vpn", "on_both_lists", "only_selected", "sites", "with_provider",
+    every = ["start", "latency", "group", "connect", "honest", "protocols", "auto", "crowd", "steady", "switches", "without_vpn", "on_both_lists", "only_selected", "sites", "with_provider",
              "performance", "network", "killed", "keyboard", "screens", "disconnect", "icon", "update", "first_update", "replaced"]
     failed = []
     for name in options.scenarios or every:

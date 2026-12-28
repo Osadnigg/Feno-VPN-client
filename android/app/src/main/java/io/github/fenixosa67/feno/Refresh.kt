@@ -276,6 +276,12 @@ object Measure {
         test?.cancel()
     }
 
+    /** The user wants to know. Behind the VPN of another app the servers may be silent, or seem slower than they are. */
+    fun ask(main: MainActivity, servers: List<Server>) {
+        if (servers.isNotEmpty() && Phone.isBehindOther()) main.say("Включён другой VPN, и проверка идёт через него. Если серверы не отвечают, выключите его.")
+        run(servers)
+    }
+
     fun run(servers: List<Server>) {
         if (servers.isEmpty()) return
         if (isRunning) {
@@ -314,7 +320,11 @@ object Measure {
                 }
             }
         }
-        Core.background({ mine.logTo(Core.engine); mine.latency(Phone, list, Core.TEST_ADDRESS, 5000, Core.mozilla, listener) }) { result ->
+        Core.background({
+            mine.logTo(Core.engine)
+            if (Phone.isBehindOther()) Core.engine.write("Включён VPN другого приложения, проверка задержки идёт через него")
+            mine.latency(Phone, list, Core.TEST_ADDRESS, 5000, Core.mozilla, listener)
+        }) { result ->
             Core.main.removeCallbacks(redraw)
             isRunning = false
             test = null

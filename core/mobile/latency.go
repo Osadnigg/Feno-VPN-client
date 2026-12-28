@@ -43,7 +43,9 @@ func (t *ServerTest) Cancel() { t.cancel() }
 const (
 	groupSize    = 12 // servers that share one box
 	groupsAtOnce = 3  // a silent server holds up its own group alone; each instance of Xray takes memory
-	fewSilent    = 20 // so many get a second try at most
+	someAtOnce   = 20 // servers, until one has answered quickly
+
+	secondTime = 2500 * time.Millisecond // so long has a server for its second try in any case
 
 	lookups = "UseIP" // how Xray asks the box for the addresses of a server: for all of them, and the box says which come first
 )
@@ -62,14 +64,14 @@ func (t *ServerTest) Latency(platform Platform, servers string, address string, 
 		return err
 	}
 	r := &latencyRound{ServerTest: t, platform: platform, address: address, timeout: time.Duration(timeoutMs) * time.Millisecond, mozilla: mozilla,
-		listener: listener}
+		listener: listener, asks: probe.NewPace(someAtOnce, groupSize*groupsAtOnce), wakes: probe.NewPace(probe.SomeWakes, probe.AllWakes)}
 	entries := make([]*entry, len(all))
 	for i, server := range all {
 		entries[i] = &entry{place: int32(i), server: server}
 	}
 	begin := time.Now()
 	r.run(entries)
-	r.run(r.beginSecondTry())
+	r.secondTry()
 	if t.note != nil && t.ctx.Err() == nil {
 		t.note(fmt.Sprintf("Проверка задержки: ответили %d из %d, %.1f с", r.answered, len(all), time.Since(begin).Seconds()))
 	}
@@ -90,9 +92,12 @@ type latencyRound struct {
 	timeout  time.Duration
 	mozilla  bool
 	listener TestListener
+	asks     *probe.Pace
+	wakes    *probe.Pace // of observatories
 
 	mu       sync.Mutex
 	answered int
+	slowest  time.Duration // of the first answers
 	isLast   bool     // the silent get no further try
 	silent   []*entry // wait for the second try
 }
@@ -112,9 +117,7 @@ func (r *latencyRound) run(entries []*entry) {
 	wait.Wait()
 }
 
-// keep holds back a silent server for the second try. The whole list at once, with balancers that ask dozens of servers each, can be too much
-// for the line of a phone or for the provider, and then a server that works misses its time. With many silent servers it is not that, and
-// the user would only wait longer.
+// keep holds back a silent server for the second try.
 func (r *latencyRound) keep(e *entry, err error) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -123,32 +126,38 @@ func (r *latencyRound) keep(e *entry, err error) bool {
 	}
 	e.err = err
 	r.silent = append(r.silent, e)
-	if len(r.silent) > fewSilent {
-		r.isLast = true
-		r.giveUp()
-	}
 	return true
 }
 
-// giveUp tells the listener about those that were held back. r.mu is locked.
-func (r *latencyRound) giveUp() {
-	for _, e := range r.silent {
+// secondTry measures the silent servers once more, now that the others are done. The whole list at once, with balancers that ask dozens of
+// servers each, can be too much for the line of a phone or for the provider, and then a server that works misses its time. When nobody has
+// answered, it is the network, unless there is only one server. A few go first: when none of them answers either, the servers are dead, and the user would only wait longer.
+func (r *latencyRound) secondTry() {
+	r.isLast = true
+	rest := r.silent
+	if r.answered > 0 || len(rest) == 1 {
+		var first []*entry
+		first, rest = probe.FewFirst(rest, probe.FewSilent)
+		before := r.answered
+		r.timeout = min(r.timeout, max(secondTime, 3*r.slowest))
+		r.run(first)
+		if r.answered > before {
+			r.run(rest)
+			return
+		}
+	}
+	for _, e := range rest {
 		r.report(e, 0, e.err)
 	}
-	r.silent = nil
 }
 
-// beginSecondTry returns the servers to measure once more, now that the others are done.
-func (r *latencyRound) beginSecondTry() []*entry {
+// heard learns from each first answer how quick the line is.
+func (r *latencyRound) heard(took time.Duration) {
+	r.asks.Heard(took)
+	r.wakes.Heard(took)
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.isLast = true
-	if r.answered == 0 {
-		r.giveUp() // it is the network, not the servers
-	}
-	silent := r.silent
-	r.silent = nil
-	return silent
+	r.slowest = max(r.slowest, took)
 }
 
 func (r *latencyRound) report(e *entry, ms int32, err error) {
@@ -169,7 +178,7 @@ func (r *latencyRound) group(entries []*entry) {
 	for i, e := range entries {
 		servers[i] = e.server
 	}
-	bench := newBench(r.platform, servers, r.mozilla)
+	bench := newBench(r.platform, servers, r.mozilla, r.wakes, r.heard)
 	defer bench.close()
 	ask := func(i int, observers probe.Observers) (int32, error) {
 		return milliseconds(probe.BatchURLTest(r.ctx, bench.box, []string{strconv.Itoa(i)}, r.address, 1, r.timeout, observers)[0])
@@ -181,9 +190,10 @@ func (r *latencyRound) group(entries []*entry) {
 				r.report(e, 0, errors.New("настройки сервера не подходят"))
 				return
 			}
-			if r.ctx.Err() != nil {
+			if !r.asks.Take(r.ctx) {
 				return
 			}
+			defer r.asks.Free()
 			ms, err := ask(i, bench)
 			if err != nil && r.ctx.Err() == nil && choosesItself(e.server) {
 				// By now its observatory has looked around, however slow the line is.
@@ -210,9 +220,10 @@ type bench struct {
 	names  xray.BoxContext // Xray looks up its servers through the box, as it does for a connection
 	usable []bool
 	asleep map[string]int // the places in xray of those whose observatory sleeps
+	heard  func(took time.Duration)
 }
 
-// Blind and Wake are for the test: see probe.Observers.
+// Blind, Wake and Heard are for the test: see probe.Observers.
 func (b *bench) Blind(tag string) bool {
 	_, asleep := b.asleep[tag]
 	return asleep
@@ -222,6 +233,8 @@ func (b *bench) Wake(ctx context.Context, tag string) (time.Time, bool) {
 	return b.xray.Wake(ctx, b.asleep[tag])
 }
 
+func (b *bench) Heard(took time.Duration) { b.heard(took) }
+
 func (b *bench) close() {
 	b.xray.Close()
 	if b.box != nil {
@@ -230,7 +243,7 @@ func (b *bench) close() {
 }
 
 // startXray returns the ways into the servers that need Xray. Their observatories sleep.
-func (b *bench) startXray(servers []*Server) []*bridge {
+func (b *bench) startXray(servers []*Server, wakes *probe.Pace) []*bridge {
 	ways, err := newBridges(len(servers))
 	if err != nil {
 		ways = make([]*bridge, len(servers))
@@ -248,7 +261,7 @@ func (b *bench) startXray(servers []*Server) []*bridge {
 		}
 	}
 	var problems []error
-	b.xray, problems = xray.StartProbes(configs, xray.Preparer(nil, lookups, b.names.Get), true)
+	b.xray, problems = xray.StartProbes(configs, xray.Preparer(nil, lookups, b.names.Get), true, wakes)
 	for n, problem := range problems {
 		if problem != nil {
 			ways[places[n]] = nil
@@ -260,13 +273,13 @@ func (b *bench) startXray(servers []*Server) []*bridge {
 	return ways
 }
 
-func newBench(platform Platform, servers []*Server, mozilla bool) *bench {
+func newBench(platform Platform, servers []*Server, mozilla bool, wakes *probe.Pace, heard func(time.Duration)) *bench {
 	servers = allThroughXray(servers)
 	if platform != nil {
 		platform = quiet{platform}
 	}
-	b := &bench{usable: make([]bool, len(servers)), asleep: make(map[string]int)}
-	ways := b.startXray(servers)
+	b := &bench{usable: make([]bool, len(servers)), asleep: make(map[string]int), heard: heard}
+	ways := b.startXray(servers, wakes)
 	var outbounds, endpoints []object
 	for i, server := range servers {
 		if server != nil && len(server.Xray) > 0 && ways[i] == nil {

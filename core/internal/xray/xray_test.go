@@ -395,7 +395,7 @@ func TestProbes(t *testing.T) {
 			return errors.New("not this one")
 		}
 		return nil
-	}, false)
+	}, false, nil)
 	instances := probes.instances
 	if len(instances) != 3 || instances[0] == nil || instances[1] != nil || instances[2] != nil {
 		t.Fatal(instances)

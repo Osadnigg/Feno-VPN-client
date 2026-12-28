@@ -319,7 +319,7 @@ class HomePage(activity: MainActivity) : Page(activity) {
     }
 
     private fun measure() {
-        if (Measure.isRunning) Measure.cancel() else Measure.run(Store.shown()?.servers.orEmpty())
+        if (Measure.isRunning) Measure.cancel() else Measure.ask(activity, Store.shown()?.servers.orEmpty())
     }
 
     private fun chooseSort() = Sheet(activity, "Сортировка серверов").apply {
@@ -456,7 +456,7 @@ class HomePage(activity: MainActivity) : Page(activity) {
             }
             val isLiked = server.key in item.favourites
             choice(if (isLiked) Glyph.HeartFull else Glyph.Heart, if (isLiked) "Убрать из избранного" else "В избранное") { like(server) }
-            choice(Glyph.Signal, "Проверить задержку") { Measure.run(listOf(server)) }
+            choice(Glyph.Signal, "Проверить задержку") { Measure.ask(this@HomePage.activity, listOf(server)) }
             if (item.url.isEmpty()) choice(Glyph.Trash, "Удалить сервер", color = c.bad) {
                 Store.replaceServers(item, item.servers - server)
                 if (item.servers.isEmpty()) Store.remove(item)

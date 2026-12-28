@@ -91,12 +91,15 @@ func TestURLTest(t *testing.T) {
 type observers struct {
 	blind map[string]bool
 	wakes atomic.Int32
+	heard atomic.Int32
 	found bool
 	wake  func()
 	looks time.Duration // how long it looks around
 }
 
 func (o *observers) Blind(tag string) bool { return o.blind[tag] }
+
+func (o *observers) Heard(time.Duration) { o.heard.Add(1) }
 
 func (o *observers) Wake(context.Context, string) (time.Time, bool) {
 	o.wakes.Add(1)
@@ -115,7 +118,7 @@ func TestAskSilentAgain(t *testing.T) {
 		good, crowded, dead  int
 		wanted, askedAgainOf int
 	}{
-		{"a few", 3, 2, 1, 5, 3}, {"nobody has answered", 0, 2, 1, 0, 0}, {"too many", 1, fewSilent + 1, 0, 1, 0}, {"nobody is silent", 2, 0, 0, 2, 0},
+		{"a few", 3, 2, 1, 5, 3}, {"nobody has answered", 0, 2, 1, 0, 0}, {"the only one", 0, 1, 0, 1, 1}, {"many", 1, 2*FewSilent + 1, 3, 2*FewSilent + 2, 2*FewSilent + 4}, {"many are dead", 1, 0, 3 * FewSilent, 1, FewSilent}, {"nobody is silent", 2, 0, 0, 2, 0},
 	} {
 		var isOver atomic.Bool
 		var again atomic.Int32
@@ -154,7 +157,8 @@ func TestAskSilentAgain(t *testing.T) {
 				answered++
 			}
 		}
-		if answered != test.wanted || (again.Load() > 0) != (test.askedAgainOf > 0) || int(again.Load()) < test.askedAgainOf {
+		if answered != test.wanted || (again.Load() > 0) != (test.askedAgainOf > 0) || int(again.Load()) < test.askedAgainOf ||
+			test.good == 1 && test.crowded == 0 && int(again.Load()) >= test.dead {
 			t.Errorf("%s: %d have answered instead of %d, asked again %d times", test.name, answered, test.wanted, again.Load())
 		}
 	}
@@ -235,6 +239,9 @@ func TestURLTestWakesObservers(t *testing.T) {
 		result := BatchURLTest(t.Context(), box, []string{"exit"}, "http://a.fenosa-test.com/", 1, timeout, asleep)[0]
 		if took := result.Finished.Sub(result.Started); (result.Error == nil) != test.wanted || asleep.wakes.Load() != test.wakes || took > test.over {
 			t.Errorf("%s: %v, woken %d times, over after %v", test.name, result.Error, asleep.wakes.Load(), took)
+		}
+		if (asleep.heard.Load() > 0) != test.wanted {
+			t.Errorf("%s: %d first answers", test.name, asleep.heard.Load())
 		}
 		if test.wanted && (result.Duration < test.atLeast || result.Duration >= test.below) {
 			t.Errorf("%s: %v", test.name, result.Duration)

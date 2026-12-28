@@ -9,6 +9,7 @@ import (
 
 	"github.com/sagernet/sing-box/adapter"
 	"github.com/sagernet/sing-box/log"
+	"github.com/sagernet/sing/common/bufio"
 	"github.com/sagernet/sing/common/control"
 	"github.com/sagernet/sing/common/logger"
 	N "github.com/sagernet/sing/common/network"
@@ -44,6 +45,43 @@ func TestPlainConnection(t *testing.T) {
 	if err := N.ReportConnHandshakeSuccess(conn, nil); err != nil || !reporter.heard {
 		t.Error("does not hear of the answer", err)
 	}
+}
+
+// Nor may packets go in batches, for which some phones end the app.
+func TestPlainPackets(t *testing.T) {
+	socket, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer socket.Close()
+	inner := &answeredPackets{NetPacketConn: bufio.NewPacketConn(socket)}
+	conn := plainTracker{}.RoutedPacketConnection(t.Context(), inner, adapter.InboundContext{}, nil, nil)
+	if _, found := N.CastPacketWriter[*answeredPackets](conn); found {
+		t.Error("can be written past")
+	}
+	if _, found := N.CastPacketReader[*answeredPackets](conn); found {
+		t.Error("can be read past")
+	}
+	_, writes := bufio.CreatePacketBatchWriter(conn)
+	_, writesConnected := bufio.CreateConnectedPacketBatchWriter(conn)
+	_, reads := bufio.CreatePacketBatchReadWaiter(conn)
+	_, readsConnected := bufio.CreateConnectedPacketBatchReadWaiter(conn)
+	if writes || writesConnected || reads || readsConnected {
+		t.Error("goes in batches", writes, writesConnected, reads, readsConnected)
+	}
+	if err := N.ReportPacketConnHandshakeSuccess(conn, nil); err != nil || !inner.heard {
+		t.Error("does not hear of the answer", err)
+	}
+}
+
+type answeredPackets struct {
+	N.NetPacketConn
+	heard bool
+}
+
+func (a *answeredPackets) HandshakeSuccess() error {
+	a.heard = true
+	return nil
 }
 
 type answered struct {

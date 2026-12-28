@@ -565,9 +565,9 @@ func TestLatencyAsksTheSilentAgain(t *testing.T) {
 		t.Errorf("the log: %s", words)
 	}
 
-	// Without any answer it is the network. With many silent servers it is not the crowd. Neither is worth a further wait.
+	// Without any answer it is the network, and that is not worth a further wait.
 	isOver.Store(false)
-	for _, silent := range []int{3, fewSilent + 5} {
+	for _, silent := range []int{3, 25} {
 		var many []*Server
 		for range silent {
 			many = append(many, at(door, "closed"))
@@ -576,6 +576,20 @@ func TestLatencyAsksTheSilentAgain(t *testing.T) {
 		check(many, got)
 		if len(got.ms) != silent || got.ms[0] != 0 || got.ms[int32(silent-1)] != 0 {
 			t.Errorf("%d silent servers: %v", silent, got.ms)
+		}
+	}
+
+	// However many servers the crowd has silenced, all of them get their second try.
+	lost := []*Server{at(farAway(t, vpn.port, 300*time.Millisecond), "far")}
+	for range 30 {
+		lost = append(lost, at(door, "crowded"))
+	}
+	again := &firstAnswer{&measured{ms: map[int32]int32{}}, &isOver}
+	check(lost, again)
+	for i := range lost {
+		if again.ms[int32(i)] < 1 {
+			t.Errorf("%d of %d has not answered: %v", i, len(lost), again.ms)
+			break
 		}
 	}
 	for wait := 0; wait < 100 && !strings.Contains(engine.Log(), "адрес доступен, но сервер не пропускает"); wait++ {

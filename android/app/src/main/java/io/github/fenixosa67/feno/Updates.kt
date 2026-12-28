@@ -42,6 +42,7 @@ object Updates {
     private var failed = 0L
     private var isLoading = false
     private var questioned = 0L // when Android began to ask the user
+    private var question: Intent? = null // what Android asks, until there is an answer
     private var progress: Sheet? = null // what the user sees of the update that is going on
     private var allowing: Found? = null // the user is in the settings of Android to allow it
     @Volatile private var session = 0 // the installation that Android has got from this process
@@ -97,6 +98,7 @@ object Updates {
         allowing = null
         when {
             allowed != null -> allow(main, allowed)
+            question != null -> Core.main.postDelayed(::remind, 2500) // the answer may be on its way
             found != null -> offer(main, found)
             isWanted() || since(Store.checkedUpdates) > 5 * 60_000L -> look(asked = false)
         }
@@ -148,7 +150,7 @@ object Updates {
     /** Without being [asked] it does not speak of problems, and leaves the user alone for a while after "Позже". */
     fun look(asked: Boolean) {
         if (isLoading && asked) screen?.say("Обновление уже загружается.")
-        if (offered != null || isLoading) return
+        if (offered != null || isLoading || question != null && !asked) return
         if (!asked && (since(questioned) < 2 * 60_000L || !isWanted() && since(Store.laterUpdates) < PAUSE)) return
         if (asked) {
             isAsked = true
@@ -273,11 +275,36 @@ object Updates {
     fun ask(question: Intent) {
         show(null)
         questioned = System.currentTimeMillis()
+        this.question = question
         val main = screen
         if (main != null && runCatching { main.startActivity(question) }.isSuccess) return
         val flags = PendingIntent.FLAG_UPDATE_CURRENT or if (Build.VERSION.SDK_INT >= 23) PendingIntent.FLAG_IMMUTABLE else 0
-        val action = PendingIntent.getActivity(Core.app, 3, question.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), flags)
+        val action = PendingIntent.getActivity(Core.app, 3, Intent(question).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), flags)
         note("Обновление Feno загружено", "Нажмите, чтобы установить.", action)
+    }
+
+    /** The user has opened Feno anew instead of answering Android. Its question has left the screen then, but still waits. */
+    private fun remind() {
+        val main = screen ?: return
+        val left = question ?: return
+        if (progress != null || offered != null || isLoading || main.isFinishing) return
+        val installer = Core.app.packageManager.packageInstaller
+        if (runCatching { installer.getSessionInfo(session) }.getOrNull() == null) {
+            question = null
+            return
+        }
+        val sheet = Sheet(main, "Обновление Feno ждёт вашего согласия")
+        sheet.say("Новая версия уже загружена. Нажмите «Продолжить», и Android спросит ещё раз, обновить ли Feno.")
+        sheet.answers("Продолжить", "Позже") { ask(left) }
+        sheet.setOnDismissListener {
+            progress = null
+            question = null
+            val id = session
+            session = -1
+            runCatching { installer.abandonSession(id) }
+            putOff()
+        }
+        show(sheet)
     }
 
     /** Android closes an app to update it, and does not open it again. */
@@ -295,6 +322,7 @@ object Updates {
 
     private fun load(main: MainActivity, found: Found) {
         isLoading = true
+        question = null
         val step = AtomicReference(Step.Loading)
         val sheet = Sheet(main, "Загрузка Feno ${found.version}…")
         val status: TextView = sheet.say("0 МБ")
@@ -377,6 +405,7 @@ object Updates {
     /** How the installation [id] went, when it is not the new version that hears of it. */
     fun ended(id: Int, status: Int, about: String) {
         if (session != 0 && id != session) return // an older one that has made room for this
+        question = null
         show(null)
         if (status == PackageInstaller.STATUS_FAILURE_ABORTED) return tryLater() // the user, or the phone for them
         if (status == PackageInstaller.STATUS_SUCCESS) return

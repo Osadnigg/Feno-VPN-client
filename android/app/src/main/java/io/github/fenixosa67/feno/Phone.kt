@@ -133,6 +133,13 @@ object Phone : Platform {
         }
     }
 
+    /** Whether the VPN of another app is on. Feno's own does not count: Feno itself always goes past it. */
+    fun isBehindOther(): Boolean {
+        if (Build.VERSION.SDK_INT < 23) return false
+        val abilities = networks.activeNetwork?.let(networks::getNetworkCapabilities) ?: return false
+        return abilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+    }
+
     private fun isUsable(network: Network): Boolean {
         val abilities = networks.getNetworkCapabilities(network) ?: return false
         return abilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) && abilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
