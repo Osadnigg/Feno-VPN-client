@@ -58,7 +58,10 @@ namespace FenosaRouting {
         if (!url.isValid() || !url.userInfo().isEmpty() || url.host().isEmpty()) return {};
         QString host = url.host();
         if (host.endsWith('.')) host.chop(1);
-        if (Validation::Ip(host).isEmpty()) return {"ip_cidr", QHostAddress(host).toString()};
+        if (Validation::Ip(host).isEmpty()) {
+            if (!text.startsWith('[') && !text.startsWith(host)) return {}; // QUrl reads 37.6 as 37.0.0.6
+            return {"ip_cidr", QHostAddress(host).toString()};
+        }
         const auto ace = QString::fromLatin1(QUrl::toAce(host)).toLower();
         static const QRegularExpression label("^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$");
         static const QRegularExpression onlyNumbers("^[0-9.]+$");
@@ -102,7 +105,7 @@ namespace FenosaRouting {
                 if (!known.contains(entry.key())) found.sites << entry;
                 known.insert(entry.key());
                 if (isLink) piece.remove(webScheme());
-                inPath = entry.attr != "ip_cidr" && !piece.section('/', 1).isEmpty();
+                inPath = (inPath && !isLink) || (entry.attr != "ip_cidr" && !piece.section('/', 1).isEmpty());
             }
         }
         return found;

@@ -262,7 +262,7 @@ func TestSites(t *testing.T) {
 	for text, want := range map[string]string{
 		"example.com": "domain_suffix:example.com", "https://www.Example.com/a?b": "domain_suffix:example.com", "*.example.com": "domain_suffix:example.com",
 		"пример.рф": "domain_suffix:xn--e1afmkfd.xn--p1ai", "1.2.3.4": "ip_cidr:1.2.3.4", "10.1.2.3/8": "ip_cidr:10.0.0.0/8", "[2001:db8::1]": "ip_cidr:2001:db8::1",
-		"example.com:8080": "domain_suffix:example.com", "": "", "localhost": "", "a b.com": "", "1.2.3.4/99": "", "0.0.0.0/0": "", "ftp://x.com": "", "300.1.1.1": "",
+		"example.com:8080": "domain_suffix:example.com", "": "", "localhost": "", "a b.com": "", "1.2.3.4/99": "", "0.0.0.0/0": "", "ftp://x.com": "", "300.1.1.1": "", "37.6": "", "1.2.3.4:80": "ip_cidr:1.2.3.4",
 		"a..com": "", "user@example.com": "", "https://chatgpt.com": "domain_suffix:chatgpt.com", "https://chatgpt.com/%zz?q=a b": "",
 		"HTTPS://ChatGPT.com/c/1#top": "domain_suffix:chatgpt.com", "https://chatgpt.com/%zz": "domain_suffix:chatgpt.com", "//chatgpt.com": "domain_suffix:chatgpt.com",
 		"https:/chatgpt.com": "domain_suffix:chatgpt.com", "wss://chat.example.com:443/ws": "domain_suffix:chat.example.com", "chatgpt.com?x": "domain_suffix:chatgpt.com",

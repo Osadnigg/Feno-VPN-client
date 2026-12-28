@@ -228,9 +228,9 @@ private slots:
             {u"https://a.example.com/x,https://b.example.com/%zz"_s, u"a.example.com b.example.com"_s, {}},
             {u"https://a.example.com/x,b.example.com"_s, u"a.example.com b.example.com"_s, {}},
             {u"\uFEFFchatgpt.com\u200B\u00A0[openai.com]"_s, u"chatgpt.com openai.com"_s, {}},
-            {u"1.2.3.4,10.1.2.3/8 [2001:db8::1] 2001:db8::"_s, u"1.2.3.4 10.0.0.0/8 2001:db8::1 2001:db8::"_s, {}},
-            {u"chatgpt.com привет me@example.com 1.2.3.4/99 0.0.0.0/0 ftp://x.com localhost"_s, u"chatgpt.com"_s,
-             u"привет me@example.com 1.2.3.4/99 0.0.0.0/0 ftp://x.com localhost"_s},
+            {u"1.2.3.4,10.1.2.3/8 [2001:db8::1] 2001:db8:: 1.2.3.4:80 http://[2001:db8::1]:80/x"_s, u"1.2.3.4 10.0.0.0/8 2001:db8::1 2001:db8::"_s, {}},
+            {u"chatgpt.com привет me@example.com 1.2.3.4/99 0.0.0.0/0 ftp://x.com localhost 37.6"_s, u"chatgpt.com"_s,
+             u"привет me@example.com 1.2.3.4/99 0.0.0.0/0 ftp://x.com localhost 37.6"_s},
             {u"[ChatGPT](https://chatgpt.com/), [x.com](x.com)"_s, u"chatgpt.com x.com"_s, {}},
             {u"  , ; - \n"_s, {}, {}},
         };

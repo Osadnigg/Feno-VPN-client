@@ -313,7 +313,8 @@ func sites(text string, exact bool) pasted {
 				continue
 			}
 			entry, err := site(piece, exact)
-			if inPath && !webScheme.MatchString(piece) && (err != nil || fileName.MatchString(piece)) {
+			inPath = inPath && !webScheme.MatchString(piece)
+			if inPath && (err != nil || fileName.MatchString(piece)) {
 				continue
 			}
 			if err != nil {
@@ -324,7 +325,7 @@ func sites(text string, exact bool) pasted {
 				found.Sites = append(found.Sites, entry)
 			}
 			_, path, _ := strings.Cut(webScheme.ReplaceAllString(piece, "$1"), "/")
-			inPath = path != "" && !strings.HasPrefix(entry, "ip_cidr:")
+			inPath = inPath || path != "" && !strings.HasPrefix(entry, "ip_cidr:")
 		}
 	}
 	return found
