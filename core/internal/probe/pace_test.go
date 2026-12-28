@@ -30,14 +30,14 @@ func TestPace(t *testing.T) {
 		t.Errorf("%d on a slow line", got)
 	}
 	for range 3 {
-		pace.Heard(2 * quickAnswer)
+		pace.Heard(usualAnswer)
 	}
 	if got := places(); got != 3 {
 		t.Errorf("%d on a usual line", got)
 	}
 	for range 3 {
 		pace.Heard(quickAnswer / 2)
-		pace.Heard(2 * quickAnswer)
+		pace.Heard(usualAnswer)
 	}
 	if got := places(); got != 5 {
 		t.Errorf("%d on a quick line", got)

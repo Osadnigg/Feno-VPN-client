@@ -430,7 +430,7 @@ func TestLatencyOfTheBestServer(t *testing.T) {
 	if err := Setup(t.TempDir()); err != nil {
 		t.Fatal(err)
 	}
-	const far = 150 * time.Millisecond
+	const far = 100 * time.Millisecond // each way: a usual line, over which several balancers look around together
 	vpn := newVPNServer(t)
 	farPort := farAway(t, vpn.port, far)
 	choosing := func(fallback string) *Server {

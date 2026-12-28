@@ -11,7 +11,7 @@ import (
 // A first answer, with the handshakes before it, comes that soon only over a line with room for more.
 const (
 	quickAnswer = 500 * time.Millisecond
-	usualAnswer = 1500 * time.Millisecond
+	usualAnswer = 800 * time.Millisecond
 )
 
 // Pace lets only so many go on at a time: few while nothing is known about the line, and more as soon as a server has answered in good time. On
@@ -33,7 +33,7 @@ func NewPace(few, some, all int) *Pace {
 }
 
 // WakePace is how many balancers may look around at once. Each may have dozens of servers and asks all of them.
-func WakePace() *Pace { return NewPace(1, 2, 8) }
+func WakePace() *Pace { return NewPace(1, 3, 8) }
 
 // Take waits for a place, and is false when the context ends first.
 func (p *Pace) Take(ctx context.Context) bool {
