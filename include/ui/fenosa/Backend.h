@@ -94,6 +94,7 @@ namespace Fenosa {
         int updateMinutes = 5;
         bool autoUpdate = true;
         bool respectServerInterval = false;
+        bool pingAfterRefresh = false;
     };
 
     struct Shield {

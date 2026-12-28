@@ -99,6 +99,7 @@ namespace Configs {
         int sub_http_version = 0; // Configs::subHttpVersion
         int sub_auto_update = 5; // minutes; negative: off
         bool sub_respect_server_interval = false;
+        bool sub_ping_after_refresh = false;
         bool sub_clear = false;
         bool sub_send_hwid = false;
         QString sub_custom_hwid_params;

@@ -31,16 +31,20 @@ object Refresh {
             busy -= item.id
             val answer = result.getOrNull()
             val problem = answer?.optString("error") ?: "Не удалось загрузить подписку. Проверьте сеть и ссылку."
-            var changed = emptyList<Server>()
             if (answer != null && item in Store.subscriptions) {
-                if (problem.isEmpty()) changed = take(item, answer, silent) else if (answer.optBoolean("hasNotes")) {
+                if (problem.isEmpty()) {
+                    val changed = take(item, answer, silent)
+                    // A retry of silent servers belongs to the original check.
+                    // Never start another full round from that internal fetch.
+                    if (silent.isNotEmpty()) Measure.run(changed)
+                    else if (Store.pingAfterRefresh) Measure.run(item.servers, afterRefresh = true)
+                } else if (answer.optBoolean("hasNotes")) {
                     note(item, answer)
                     Store.save()
                 }
             }
             news.tell()
             done(problem.ifEmpty { null })
-            Measure.run(changed)
         }
     }
 
@@ -69,7 +73,11 @@ object Refresh {
         val before = item.servers.associate { it.fullName to it.isInOtherWords }
         Store.replaceServers(item, Store.serversIn(words(item, answer, silent)))
         val changed = item.servers.filter { before[it.fullName].let { was -> was != null && was != it.isInOtherWords } }
-        for (server in changed) begin(item, server)
+        for (server in changed) {
+            if (silent.isNotEmpty() || Store.pingAfterRefresh) begin(item, server)
+            else Store.ms -= server.key
+        }
+        if (changed.isNotEmpty()) Store.save()
         // The connection takes over new rules of the provider as it does the lists of the user. One that works is not ended for new settings of
         // its server: they are for the next time.
         if (Link.from == item.id && (isChanged || Link.phase != Phase.On && isServerNew())) Tunnel.apply()
@@ -100,7 +108,9 @@ object Refresh {
                 // Not yet tried in other words: what comes first is the better choice.
                 old == null -> server
                 else -> {
-                    val isSilent = old.key in silent || Store.ms[old.key] == 0
+                    // A previous failure only warrants a switch if the new
+                    // configuration will actually be tested in this round.
+                    val isSilent = old.key in silent || (silent.isEmpty() && Store.pingAfterRefresh && Store.ms[old.key] == 0)
                     if (!isSilent && !old.isInOtherWords) server
                     else listOf(server, other).first { it.optString("from").isNotEmpty() == (old.isInOtherWords != isSilent) }
                 }
@@ -157,7 +167,7 @@ object Refresh {
     }
 
     /** After a check of these servers. One that is silent in the other words too gets back those that it had, and the other silent ones have their try. */
-    fun measured(item: Subscription, servers: List<Server>) {
+    fun measured(item: Subscription, servers: List<Server>, afterRefresh: Boolean) {
         val silent = servers.filter { Store.ms[it.key] == 0 }
         if (silent.isNotEmpty() && !Phone.isOnline()) return
         val tested = servers.filter { onTrial.remove(mark(item, it)) }
@@ -168,7 +178,8 @@ object Refresh {
             Store.save()
             news.tell()
         }
-        tryOtherWords(item, silent - failed.toSet())
+        // A refresh gets one full pass. Only a manual check can start a retry.
+        if (!afterRefresh) tryOtherWords(item, silent - failed.toSet())
     }
 
     private const val HOUR = 3600_000L
@@ -231,15 +242,31 @@ object Refresh {
 
 /** Updates the subscriptions in the background, when Android finds it convenient. */
 class RefreshJob : JobService() {
+    private var running: JobParameters? = null
+
     override fun onStartJob(parameters: JobParameters): Boolean {
         val due = Store.subscriptions.filter(Refresh::isDue)
         if (due.isEmpty()) return false
+        running = parameters
         var left = due.size
-        for (item in due) Refresh.load(item) { if (--left == 0) jobFinished(parameters, false) }
+        for (item in due) Refresh.load(item) {
+            if (--left == 0) {
+                val finish = {
+                    if (running === parameters) {
+                        running = null
+                        jobFinished(parameters, false)
+                    }
+                }
+                if (Store.pingAfterRefresh) Measure.whenIdle(finish) else finish()
+            }
+        }
         return true
     }
 
-    override fun onStopJob(parameters: JobParameters) = true
+    override fun onStopJob(parameters: JobParameters): Boolean {
+        running = null
+        return true
+    }
 
     companion object {
         fun plan(context: Context) {
@@ -266,7 +293,9 @@ object Measure {
     var all = 0
         private set
     private val waiting = HashSet<String>()
-    private val later = ArrayList<Server>() // for the next test
+    private class Check(val servers: List<Server>, val afterRefresh: Boolean)
+    private val later = ArrayDeque<Check>()
+    private val onIdle = ArrayList<() -> Unit>()
     private var test: ServerTest? = null
 
     fun isWaiting(server: Server) = server.key in waiting
@@ -274,6 +303,29 @@ object Measure {
     fun cancel() {
         later.clear()
         test?.cancel()
+        test = null
+    }
+
+    /** A scheduled Android job must stay alive until its last queued check finishes. */
+    fun whenIdle(done: () -> Unit) {
+        if (isRunning) onIdle += done else done()
+    }
+
+    private fun next() {
+        if (isRunning) return
+        if (later.isNotEmpty()) {
+            // A newer refresh can have replaced an entire queued list, even
+            // with identical keys but different connection settings.
+            val current = Store.subscriptions.flatMap { it.servers }.toHashSet()
+            while (later.isNotEmpty()) {
+                val check = later.removeFirst()
+                val servers = check.servers.filter { it in current }
+                if (servers.isNotEmpty()) return run(servers, check.afterRefresh)
+            }
+        }
+        val finished = onIdle.toList()
+        onIdle.clear()
+        finished.forEach { it() }
     }
 
     /** The user wants to know. Behind the VPN of another app the servers may be silent, or seem slower than they are. */
@@ -282,10 +334,10 @@ object Measure {
         run(servers)
     }
 
-    fun run(servers: List<Server>) {
+    fun run(servers: List<Server>, afterRefresh: Boolean = false) {
         if (servers.isEmpty()) return
         if (isRunning) {
-            later += servers
+            later.addLast(Check(servers, afterRefresh))
             return
         }
         val mine = ServerTest()
@@ -294,7 +346,7 @@ object Measure {
         done = 0
         all = servers.size
         waiting += servers.map { it.key }
-        val heard = HashSet<String>()
+        val heard = HashSet<Server>()
         news.tell()
         val list = JSONArray(servers.map { it.json }).toString()
         // Many latency results can arrive within a single frame. Store each one immediately,
@@ -311,7 +363,7 @@ object Measure {
                     val key = servers[index].key
                     Store.ms[key] = ms
                     waiting -= key
-                    heard += key
+                    heard += servers[index]
                     done++
                     if (!pending) {
                         pending = true
@@ -326,16 +378,16 @@ object Measure {
             mine.latency(Phone, list, Core.TEST_ADDRESS, 5000, Core.mozilla, listener)
         }) { result ->
             Core.main.removeCallbacks(redraw)
+            val completed = result.isSuccess && test === mine
             isRunning = false
             test = null
             waiting.clear()
             Store.save()
             news.tell()
-            if (result.isFailure) return@background // the user has stopped it
-            for (item in Store.subscriptions.toList()) Refresh.measured(item, item.servers.filter { it.key in heard })
-            val next = later.map { it.key }.distinct().mapNotNull { key -> Store.subscriptions.firstNotNullOfOrNull { it.server(key) } }
-            later.clear()
-            run(next)
+            if (completed) {
+                for (item in Store.subscriptions.toList()) Refresh.measured(item, item.servers.filter { it in heard }, afterRefresh)
+            }
+            next()
         }
     }
 }

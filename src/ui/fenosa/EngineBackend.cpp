@@ -843,7 +843,12 @@ namespace Fenosa {
         }
         // Ours ends in finishTest(); one started elsewhere has only these calls.
         if (live.kind == Test::Kind::None) {
-            if (Engine::host()->tests()->isRunning() || m_test.kind == Test::Kind::None) return;
+            if (m_test.kind == Test::Kind::None) return;
+            if (Engine::host()->tests()->isRunning()) {
+                // testEnded can arrive before the test session releases the runner.
+                queueTestUpdate();
+                return;
+            }
             m_test = {};
         } else {
             live.stopping = m_test.stopping;
@@ -868,6 +873,7 @@ namespace Fenosa {
         options.autoUpdate = s.sub_auto_update >= 5;
         options.updateMinutes = std::clamp(std::abs(s.sub_auto_update), 5, 525600);
         options.respectServerInterval = s.sub_respect_server_interval;
+        options.pingAfterRefresh = s.sub_ping_after_refresh;
         return options;
     }
 
@@ -888,6 +894,7 @@ namespace Fenosa {
             v.test_concurrent = options.parallel;
             v.sub_auto_update = options.autoUpdate ? options.updateMinutes : -options.updateMinutes;
             v.sub_respect_server_interval = options.respectServerInterval;
+            v.sub_ping_after_refresh = options.pingAfterRefresh;
         });
         if (refusal) return refusalText(*refusal, tr("Не удалось сохранить параметры проверки."));
         return {};

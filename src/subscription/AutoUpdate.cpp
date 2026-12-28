@@ -9,6 +9,10 @@
 #include <chrono>
 
 namespace Subscription {
+    bool PingAfterRefresh(const Configs::Group &group) {
+        return group.sub_options.url_test || Configs::Settings().sub_ping_after_refresh;
+    }
+
     AutoUpdatePlan ResolveAutoUpdate(const Configs::Group &group) {
         using Source = AutoUpdatePlan::Source;
         using std::chrono::hours, std::chrono::minutes;

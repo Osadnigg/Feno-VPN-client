@@ -144,7 +144,7 @@ namespace Subscription {
             }
             attempts[gid] = now;
             // The test waits for the update, unless that brings a test of its own.
-            RefreshWithOutcome(gid, Surface::Log, [this, gid, test, testsItself = options.url_test](const UpdateOutcome &outcome) {
+            RefreshWithOutcome(gid, Surface::Log, [this, gid, test, testsItself = PingAfterRefresh(*group)](const UpdateOutcome &outcome) {
                 if (test && !(outcome.ok() && testsItself)) testSaved(gid);
             });
         }
@@ -316,7 +316,7 @@ namespace Subscription {
             Engine::EngineEvents::SubscriptionGroupChanged(gid, cleanup.deleted());
             Engine::EngineEvents::SubscriptionFinished(-1, true);
         }
-        if (!group->sub_options.url_test) return;
+        if (!PingAfterRefresh(*group)) return;
         if (const auto test = testsFor(gid, interactive).latencies) test(cleanup.servers());
     }
 
@@ -327,10 +327,13 @@ namespace Subscription {
         const auto again = [=, this] { jobs.add({[=, this] { afterUrlTest(gid, testedSince, servers); }}); };
         QList<int> returned;
         const auto silent = endTrials(servers, returned);
-        if (!returned.isEmpty() && test(returned, again)) return;
-        if (tryOtherWords(gid, silent, again)) return;
+        // A regular refresh measures the list once. Retry alternatives only before automatic removal.
         const auto options = group->sub_options;
         if (!options.url_test || (!options.remove_unavailable && !options.sort_by_latency)) return;
+        if (options.remove_unavailable) {
+            if (!returned.isEmpty() && test(returned, again)) return;
+            if (tryOtherWords(gid, silent, again)) return;
+        }
 
         GroupCleanup cleanup(group);
         if (options.remove_unavailable) cleanup.removeUnavailable(testedSince);

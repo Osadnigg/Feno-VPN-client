@@ -65,6 +65,7 @@ namespace API {
         QString CancelVPNChallenge(bool *rpcOK, const QString &endpointTag, const QString &challengeId) const;
 
         // ---- Tests of servers. The Query ones give what a test has found so far.
+        libcore::SubscriptionResp FetchSubscription(const libcore::SubscriptionReq &request);
         libcore::TestResp Test(bool *rpcOK, const libcore::TestReq &request, QString *coreError = nullptr, int timeoutMs = 0);
         libcore::QueryURLTestResponse QueryURLTest(bool *rpcOK);
         libcore::IPTestResp IPTest(bool *rpcOK, const libcore::IPTestRequest &request, QString *coreError = nullptr, int timeoutMs = 0);

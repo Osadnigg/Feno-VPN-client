@@ -54,7 +54,7 @@ namespace Configs::SettingsSchema {
             {Portable, UiTrayIcon, {
              SETTING(use_custom_icons), SETTING(follow_status_in_taskbar)}},
             {Portable, Periodic, {
-             SETTING(sub_auto_update), SETTING(sub_respect_server_interval), SETTING(route_auto_update)}},
+             SETTING(sub_auto_update), SETTING(sub_respect_server_interval), SETTING(sub_ping_after_refresh), SETTING(route_auto_update)}},
             {Portable, RestartRouting, {
              SETTING(current_route_id), SETTING(remote_dns), SETTING(remote_dns_disable_ipv6), SETTING(direct_dns),
              SETTING(direct_dns_disable_ipv6), SETTING(dns_cache_capacity), SETTING(dns_disable_cache),

@@ -771,6 +771,13 @@ func TestFetchThroughServer(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer engine.Stop()
+	var direct atomic.Int32
+	provider := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { direct.Add(1) }))
+	defer provider.Close()
+	engine.FetchSubscription(provider.URL, "{}", false)
+	if direct.Load() != 0 || !vpn.saw("127.0.0.1") {
+		t.Error("the subscription did not stay on the running VPN")
+	}
 	if _, err := engine.Latest("http://unknown.invalid", false); err == nil || !strings.Contains(err.Error(), "204") || !vpn.saw("unknown.invalid") {
 		t.Errorf("%v, %v", err, vpn.seen)
 	}

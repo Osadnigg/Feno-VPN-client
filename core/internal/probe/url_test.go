@@ -227,13 +227,11 @@ func TestURLTestWakesObservers(t *testing.T) {
 		atLeast, below time.Duration // the result
 		over           time.Duration // the whole test
 	}{
-		{name: "the balancer finds a quicker server", blind: true, found: true, before: slow, after: quick, wakes: 1, wanted: true, below: slow, over: time.Second},
-		{name: "a connection gets a slower server", blind: true, found: true, before: quick, after: slow, wakes: 1, wanted: true, atLeast: slow, below: timeout, over: time.Second},
-		{name: "the balancer finds a dead server", blind: true, found: true, before: quick, after: dead, wakes: 1, wanted: true, below: slow, over: time.Second},
-		{name: "the observatory does not start", blind: true, before: quick, after: quick, wakes: 1, wanted: true, below: slow, over: 200 * time.Millisecond},
-		{name: "a silent balancer finds a server", blind: true, found: true, before: dead, after: quick, wakes: 1, wanted: true, below: slow, over: 500 * time.Millisecond},
-		{name: "the observatory does not start, and the fallback is dead", blind: true, before: dead, after: dead, wakes: 1, over: 900 * time.Millisecond},
-		{name: "nothing to find", blind: true, found: true, before: dead, after: dead, wakes: 1, over: 900 * time.Millisecond},
+		{name: "answered without a survey", blind: true, found: true, before: quick, after: slow, wanted: true, below: slow, over: 200 * time.Millisecond},
+		{name: "the provider fallback is measured", blind: true, found: true, before: slow, after: quick, wanted: true, atLeast: slow, below: timeout, over: timeout},
+		{name: "a silent balancer finds a server", blind: true, found: true, before: dead, after: quick, wakes: 1, wanted: true, below: slow, over: 1200 * time.Millisecond},
+		{name: "the observatory does not start, and the fallback is dead", blind: true, before: dead, after: dead, wakes: 1, over: 1500 * time.Millisecond},
+		{name: "nothing to find", blind: true, found: true, before: dead, after: dead, wakes: 1, over: 1500 * time.Millisecond},
 		{name: "no balancer", before: dead, over: 900 * time.Millisecond},
 	} {
 		delay.Store(int64(test.before))

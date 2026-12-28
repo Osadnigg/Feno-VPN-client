@@ -17,4 +17,5 @@ namespace Subscription {
 
     // What the server asks for goes first, if it is to be heard; then the group's own interval; then the one for all.
     AutoUpdatePlan ResolveAutoUpdate(const Configs::Group &group);
+    bool PingAfterRefresh(const Configs::Group &group);
 }

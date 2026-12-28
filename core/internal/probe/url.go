@@ -25,6 +25,9 @@ const (
 	warmRequests = 3
 	warmTime     = 500 * time.Millisecond
 
+	// Give the provider's fallback a short head start before surveying other exits.
+	fallbackWait = 400 * time.Millisecond
+
 	// askAgainAfter is the pause before a balancer that has just woken and does not answer is asked again. Each further pause is twice as long:
 	// on a slow line the answer may be on its way.
 	askAgainAfter = 700 * time.Millisecond
@@ -55,8 +58,8 @@ type Observers interface {
 }
 
 // BatchURLTest measures how long each exit takes to answer a request for url. It asks several times and takes the best one: the first request
-// also pays for the handshakes with the server. observers is nil when nobody sleeps. The balancers with a sleeping observatory come last: what it
-// asks around fills the line, and every other exit would seem slower than it is.
+// also pays for the handshakes with the server. observers is nil when nobody sleeps. A sleeping balancer can try its fallback alongside
+// ordinary exits. Only the more expensive surveys need separate concurrency limits.
 func BatchURLTest(ctx context.Context, box Box, tags []string, url string, concurrency int, timeout time.Duration, observers Observers) []*URLTestResult {
 	if timeout <= 0 {
 		timeout = defaultRequestTimeout
@@ -70,19 +73,7 @@ func BatchURLTest(ctx context.Context, box Box, tags []string, url string, concu
 		},
 		publish: URLReporter.put,
 	}
-	results := make([]*URLTestResult, len(tags))
-	for _, isBlind := range []bool{false, true} {
-		var some []string
-		var places []int
-		for i, tag := range tags {
-			if (observers != nil && observers.Blind(tag)) == isBlind {
-				some, places = append(some, tag), append(places, i)
-			}
-		}
-		for n, result := range all.start(ctx, box, some, concurrencyOf(concurrency)) {
-			results[places[n]] = result
-		}
-	}
+	results := all.start(ctx, box, tags, concurrencyOf(concurrency))
 	URLReporter.drop(results)
 	return results
 }
@@ -137,42 +128,48 @@ func (t urlTest) run(ctx context.Context, exit *exit) *URLTestResult {
 	return result
 }
 
-// ask wakes the observatory of a balancer first, and gives it the time that it needs on top.
+// A sleeping balancer uses the provider's fallback. A quick answer through it
+// is enough for the list. Only a failed attempt should start a survey of all
+// its servers. The live connection has its own, fully active balancer.
 func (t urlTest) ask(ctx context.Context, exit *exit) (time.Duration, error) {
-	if t.observers != nil && t.observers.Blind(exit.tag) {
-		if !t.observers.Wakes().Take(ctx) {
-			return 0, ctx.Err()
-		}
-		defer t.observers.Wakes().Free()
-		if known, awake := t.observers.Wake(ctx, exit.tag); awake {
-			return t.measureAwake(ctx, exit, known)
-		}
+	if t.observers == nil || !t.observers.Blind(exit.tag) {
+		return t.measure(ctx, exit, t.timeout)
 	}
-	return t.measure(ctx, exit, t.timeout)
+	first, stop := context.WithTimeout(ctx, min(fallbackWait, t.timeout))
+	took, err := t.measure(first, exit, t.timeout)
+	stop()
+	if err == nil || ctx.Err() != nil {
+		return took, err
+	}
+	pace := t.observers.Wakes()
+	if !pace.Take(ctx) {
+		return 0, ctx.Err()
+	}
+	defer pace.Free()
+	known, awake := t.observers.Wake(ctx, exit.tag)
+	if !awake {
+		return t.measure(ctx, exit, t.timeout)
+	}
+	return t.measureAwake(ctx, exit, known)
 }
 
-// measureAwake measures a balancer that knows its servers only from a moment on. Until then it has its fallback, and the very first request goes
-// there. When that one is answered, the balancer is asked once more after the moment, because a connection leads to what it has found by then,
-// and because the observatory has filled the line meanwhile.
-// Otherwise it is asked again and again, and the first answer counts: only a new connection gets a server that has been found in the meantime,
-// and a dead fallback may refuse at once or keep a request waiting for ever.
+// After a failed fallback, open fresh connections as the balancer discovers
+// alternatives. A stuck connection must not block a working one.
 func (t urlTest) measureAwake(ctx context.Context, exit *exit, known time.Time) (time.Duration, error) {
 	type answer struct {
-		blind bool
-		took  time.Duration
-		err   error
+		took time.Duration
+		err  error
 	}
-	ctx, cancel := context.WithCancel(ctx)
-	end := known.Add(t.timeout * 2 / 3)
+	ctx, cancel := context.WithDeadline(ctx, known.Add(t.timeout*2/3))
 	answers, waiting := make(chan answer), 0
-	ask := func(blind bool) {
+	ask := func() {
 		waiting++
 		go func() {
-			took, err := t.measure(ctx, exit, time.Until(end))
-			answers <- answer{blind, took, err}
+			took, err := t.measure(ctx, exit, t.timeout)
+			answers <- answer{took, err}
 		}()
 	}
-	defer func() { // nobody may use the exit after this
+	defer func() {
 		cancel()
 		for ; waiting > 0; waiting-- {
 			<-answers
@@ -183,42 +180,28 @@ func (t urlTest) measureAwake(ctx context.Context, exit *exit, known time.Time) 
 	defer again.Stop()
 	moment := time.NewTimer(time.Until(known))
 	defer moment.Stop()
-
-	var fallback time.Duration // what the first request took, if it was answered
 	var problem error
-	giveUp := func() (time.Duration, error) {
-		if fallback > 0 {
-			return fallback, nil
-		}
-		return 0, problem
-	}
-	for ask(true); ; {
+	for ask(); ; {
 		select {
+		case <-ctx.Done():
+			if problem != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				return 0, problem
+			}
+			return 0, ctx.Err()
 		case got := <-answers:
 			waiting--
-			switch {
-			case got.err != nil:
-				if problem == nil {
-					problem = got.err
-				}
-			case got.blind:
-				fallback = max(got.took, 1)
-			default:
+			if got.err == nil {
 				return got.took, nil
 			}
+			problem = got.err
 		case <-moment.C:
-			ask(false)
+			ask()
 			pause = askAgainAfter
 			again.Reset(pause)
 		case <-again.C:
+			ask()
 			pause *= 2
 			again.Reset(pause)
-			if (fallback == 0 || !time.Now().Before(known)) && time.Until(end) > shortWait {
-				ask(false)
-			}
-		}
-		if waiting == 0 && (ctx.Err() != nil || time.Until(end) <= shortWait) {
-			return giveUp()
 		}
 	}
 }

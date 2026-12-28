@@ -104,21 +104,7 @@ type latencyRound struct {
 	silent   []*entry      // wait for the second try
 }
 
-// run measures the balancers after all others: see probe.BatchURLTest.
 func (r *latencyRound) run(entries []*entry) {
-	var plain, balancers []*entry
-	for _, e := range entries {
-		if e.server != nil && choosesItself(e.server) {
-			balancers = append(balancers, e)
-		} else {
-			plain = append(plain, e)
-		}
-	}
-	r.inGroups(plain)
-	r.inGroups(balancers)
-}
-
-func (r *latencyRound) inGroups(entries []*entry) {
 	var wait sync.WaitGroup
 	groups := make(chan struct{}, groupsAtOnce)
 	for group := range slices.Chunk(entries, groupSize) {

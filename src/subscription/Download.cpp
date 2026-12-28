@@ -1,10 +1,12 @@
 // FenOsa · 2026-12-23 · GPL-3.0
 #include "include/subscription/Download.h"
 
+#include "include/api/RPC.h"
 #include "include/base/UserLog.h"
 #include "include/database/DatabaseManager.h"
 #include "include/database/SettingsRepo.h"
 #include "include/database/entities/Group.h"
+#include "include/engine/Lifecycle.h"
 #include "include/net/Http.h"
 #include "include/subscription/DocumentText.h"
 #include "include/subscription/Placeholder.h"
@@ -77,6 +79,29 @@ namespace Subscription {
             return {};
         }
 
+        // A request to the mixed proxy would still follow split routing.
+        // Ask the core for the running exit itself, without a direct retry.
+        Http::Response viaRunningServer(const QUrl &address, const Http::Options &options) {
+            libcore::SubscriptionReq req;
+            req.url = address.toEncoded().toStdString();
+            req.http11 = !options.http2;
+            if (options.tls == QSsl::TlsV1_2) req.tls_version = 12;
+            if (options.tls == QSsl::TlsV1_3) req.tls_version = 13;
+            req.headers["User-Agent"] = options.userAgent.toStdString();
+            for (const auto &[key, value] : options.headers) req.headers[key.toStdString()] = value.toStdString();
+
+            const auto answer = API::defaultClient->FetchSubscription(req);
+            Http::Response response;
+            response.status = answer.status.value_or(0);
+            if (response.status < 200 || response.status >= 300) {
+                response.error = response.status ? QObject::tr("HTTP %1").arg(response.status) : QObject::tr("Не удалось загрузить подписку через VPN.");
+            }
+            if (answer.body) response.data = QByteArray(reinterpret_cast<const char *>(answer.body->data()), answer.body->size());
+            for (const auto &[name, value] : answer.headers)
+                response.headers.append({QByteArray::fromStdString(name), QByteArray::fromStdString(value)});
+            return response;
+        }
+
         Http::Response request(const QString &url, const RequestIdentity &identity) {
             Http::Options options;
             options.subscriptionDownload = true;
@@ -90,6 +115,9 @@ namespace Subscription {
                 options.sameOriginOnly = true;
                 options.strictTls = true;
             }
+            const QUrl address(url);
+            const bool local = address.host() == QLatin1String("localhost") || QHostAddress(address.host()).isLoopback();
+            if (!local && Engine::Lifecycle::RunningProfileId() >= 0) return viaRunningServer(address, options);
             return Http::Get(url, options);
         }
 

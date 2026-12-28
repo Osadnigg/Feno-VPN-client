@@ -51,19 +51,18 @@ type dialFunc = func(ctx context.Context, network, address string) (net.Conn, er
 
 // throughServer leads through the running connection. Without one there is nothing.
 func (e *Engine) throughServer() dialFunc {
-	if !e.mu.TryLock() { // a start or a stop is under way
-		return nil
-	}
+	// Wait for a switch to settle. A busy engine must not look disconnected.
+	e.mu.Lock()
 	now := e.running
 	e.mu.Unlock()
 	if now == nil {
 		return nil
 	}
 	server, found := now.Outbound().Outbound(proxyTag)
-	if !found {
-		return nil
-	}
 	return func(ctx context.Context, network, address string) (net.Conn, error) {
+		if !found {
+			return nil, net.ErrClosed
+		}
 		return server.DialContext(ctx, network, metadata.ParseSocksaddr(address))
 	}
 }
@@ -110,7 +109,9 @@ func isLoopback(host string) bool {
 
 // FetchSubscription asks the provider. headers is a JSON object; what is in it goes only to the host of the address.
 func (e *Engine) FetchSubscription(address string, headers string, mozilla bool) string {
-	result, err := anyWay(e, func(dial dialFunc) (*answer, error) { return fetchComplete(address, headers, mozilla, dial) })
+	// Keep every request, including requests under another app name, on
+	// the selected VPN. Only a disconnected engine should use a direct dial.
+	result, err := fetchComplete(address, headers, mozilla, e.throughServer())
 	if err != nil {
 		// The address is a secret, and errors of Go repeat it.
 		var failed *url.Error

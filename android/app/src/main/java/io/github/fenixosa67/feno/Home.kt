@@ -641,7 +641,7 @@ class AddSheet(private val main: MainActivity, text: String = "", isForeign: Boo
             dismiss()
             main.open(0)
             main.say("Готово, серверов: ${item?.servers?.size ?: 0}")
-            if (Store.selectedServer() == null) item?.servers?.let { Measure.run(it) }
+            if (item != null && item.url.isEmpty() && Store.selectedServer() == null) Measure.run(item.servers)
         }
     }
 }

@@ -545,6 +545,41 @@ class Checks:
              "Польша TUIC": "TUIC · TLS", "Франция Shadowsocks": "Shadowsocks", "Нидерланды VMess": "VMess · gRPC · TLS", "США XHTTP": "VLESS · XHTTP · REALITY",
              "Австрия gRPC": "VLESS · gRPC · REALITY"}
 
+    def refresh_ping(self):
+        """A refresh checks no servers by default and the whole updated list when enabled."""
+        p, original = self.phone, self.provider.links
+
+        def toggle():
+            self.page("Настройки")
+            p.tap(self.reach("Проверять пинг после обновления"))
+            self.page("Подключение")
+
+        def update(names):
+            self.provider.links = [f"socks5://{self.options.host}:1080#{name}" for name in names]
+            self.to_the_top()
+            p.tap("Обновить подписку")
+            p.wait(names[-1], 30)
+
+        names = ["Первый сервер", "Второй сервер"]
+        try:
+            update(names)
+            if p.find("Остановить проверку") or any(self.seek(name)["about"] != name for name in names):
+                raise Failed("a subscription refresh triggered a check by default")
+            toggle()
+            try:
+                names.append("Третий сервер")
+                update(names)
+                for name in names:
+                    self.answers(name, "a refresh must check every server, including unchanged ones")
+                p.wait("Проверить задержку")
+            finally:
+                toggle()
+        finally:
+            self.provider.links = original
+            self.to_the_top()
+            p.tap("Обновить подписку")
+            p.wait("Простой сервер", 30)
+
     def latency(self):
         """Every kind of server answers, and below its name stands how it works."""
         p = self.phone
@@ -1549,7 +1584,7 @@ def main():
         print(phone.adb("install", "-r", package, timeout=1200).strip().splitlines()[-1], os.path.basename(package), flush=True)
     phone.adb("reverse", "tcp:8000", "tcp:8000")
     checks = Checks(phone, exit_server, provider, options)
-    every = ["start", "latency", "group", "connect", "honest", "protocols", "auto", "crowd", "steady", "switches", "without_vpn", "on_both_lists", "only_selected", "sites", "with_provider",
+    every = ["start", "refresh_ping", "latency", "group", "connect", "honest", "protocols", "auto", "crowd", "steady", "switches", "without_vpn", "on_both_lists", "only_selected", "sites", "with_provider",
              "performance", "network", "killed", "keyboard", "screens", "disconnect", "icon", "update", "first_update", "replaced"]
     failed = []
     for name in options.scenarios or every:

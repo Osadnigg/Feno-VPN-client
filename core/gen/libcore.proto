@@ -21,6 +21,7 @@ service LibcoreService {
   rpc CloseConnections(CloseConnectionsRequest) returns (CloseConnectionsResponse);
   rpc QueryAutoSelectors(EmptyReq) returns (QueryAutoSelectorsResponse);
   rpc UpdateRuleSets(EmptyReq) returns (UpdateRuleSetsResponse);
+  rpc FetchSubscription(SubscriptionReq) returns (SubscriptionResp);
 
   // Signing in to OpenVPN and OpenConnect
   rpc QueryVPNStatus(VPNStatusRequest) returns (VPNStatusResponse);
@@ -304,6 +305,21 @@ message SubmitVPNChallengeRequest {
   optional string secret = 5 [default = ""];
   // For OpenConnect, by submission_key
   map<string, string> form_values = 6;
+}
+
+// One subscription download through the running exit.
+// The request URL and headers must never be logged.
+message SubscriptionReq {
+  optional string url = 1;
+  map<string, string> headers = 2;
+  optional bool http11 = 3;
+  optional int32 tls_version = 4; // 0 (automatic), 12, 13
+}
+
+message SubscriptionResp {
+  optional int32 status = 1;
+  map<string, string> headers = 2;
+  optional bytes body = 3;
 }
 
 // ---- Tests ----

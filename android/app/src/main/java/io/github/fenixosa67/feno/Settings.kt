@@ -47,6 +47,9 @@ class SettingsPage(activity: MainActivity) : Page(activity) {
                 Store.autoUpdate = it
                 RefreshJob.plan(activity)
             },
+            toggle(Glyph.Signal, "Проверять пинг после обновления", "После ручного или автоматического обновления проверять все серверы подписки.", Store.pingAfterRefresh, false) {
+                Store.pingAfterRefresh = it
+            },
             kit.setting(Glyph.Bolt, "Работа в фоне", "Если телефон сам отключает VPN, разрешите Feno работать без ограничений.") { background() },
         )
         val themes = listOf("system", "light", "dark")

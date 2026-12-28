@@ -157,6 +157,7 @@ namespace Engine {
 
                 interval(u"sub_auto_update"_s, &S::sub_auto_update, 5, 5),
                 flag(u"sub_respect_server_interval"_s, &S::sub_respect_server_interval),
+                flag(u"sub_ping_after_refresh"_s, &S::sub_ping_after_refresh),
                 interval(u"route_auto_update"_s, &S::route_auto_update, 30, 1440),
 
                 flag(u"kill_switch"_s, &S::kill_switch),

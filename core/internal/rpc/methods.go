@@ -27,6 +27,7 @@ func (c *core) methods() methodTable {
 		"SubmitVPNChallenge": asMethod(c.SubmitVPNChallenge),
 		"CancelVPNChallenge": asMethod(c.CancelVPNChallenge),
 		"UpdateRuleSets":     asMethod(c.UpdateRuleSets),
+		"FetchSubscription":  asMethod(c.FetchSubscription),
 
 		"Test":           asMethod(c.Test),
 		"StopTest":       asMethod(c.StopTest),

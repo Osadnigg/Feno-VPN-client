@@ -61,8 +61,8 @@ namespace Subscription {
         if (!load() || !worthTaking() || !makeRoom() || !takeServers()) return outcome;
         settle();
         announce();
-        startTests();
         if (outcome.ok()) {
+            startTests();
             nameGroup();
             if (wantsRouting) takeRouting();
         }
@@ -118,8 +118,10 @@ namespace Subscription {
         filter.emplace(options);
         cleanup.emplace(group);
         if (hasAskedOthers) {
-            EachServer(cleanup->servers(), [this](const ServerPtr &server) {
-                words.remember(server, server->IsUnavailable() || silent.contains(server->id), othersFailed, tried.contains(server->id));
+            const bool willTestAll = silent.isEmpty() && PingAfterRefresh(*group);
+            EachServer(cleanup->servers(), [this, willTestAll](const ServerPtr &server) {
+                const bool retry = silent.contains(server->id) || (willTestAll && server->IsUnavailable());
+                words.remember(server, retry, othersFailed, tried.contains(server->id));
                 if (othersFailed) twins.learn(*server);
             });
         }
@@ -501,8 +503,11 @@ namespace Subscription {
                             .arg(untested.size())
                             .arg(group->name));
             tests.countries(untested); // and the latencies after it, as fewer servers may be left
-        } else if (tests.latencies && (options.url_test || !onTrial.isEmpty())) {
-            tests.latencies(options.url_test ? cleanup->servers() : onTrial);
+        } else if (tests.latencies) {
+            // A retry requested by a previous test only needs the replacement profiles.
+            if (silent.isEmpty() && !PingAfterRefresh(*group)) return;
+            const auto ids = silent.isEmpty() ? cleanup->servers() : onTrial;
+            if (!ids.isEmpty()) tests.latencies(ids);
         }
     }
 

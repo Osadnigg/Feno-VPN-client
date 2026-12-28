@@ -463,6 +463,80 @@ def adblock(t):
 
 
 @check
+def refresh_route(t):
+    """Subscription requests use the active exit. A ping still dials each tested server independently."""
+    active, other = t.fx.server(), t.fx.server()
+    folder = t.data(sub_auto_update="-5")
+    app = t.start(folder)
+    t.subscribe(app, "route", "Local", [link(active, "Active"), link(other, "Other")])
+    app.kill()
+    with app.database() as db:
+        db.execute("UPDATE groups SET url=replace(url, '127.0.0.1', 'subscription.invalid') WHERE url<>''")
+    app = t.start(folder)
+    connect(t, app, names(app).index("Active"))
+    t.fx.subscriptions["route"] = ([link(active, "Active"), link(other, "Updated")], {})
+    app.click(cls="Fenosa::ActionTile", has="Обновить подписку")
+    app.until(lambda: "Updated" in names(app), what="provider reachable through active exit")
+    target = ("subscription.invalid", t.fx.port)
+    t.expect(target in t.fx.proxied[active] and target not in t.fx.proxied[other], "only the active VPN fetched the subscription")
+    app.key("Ctrl+F")
+    app.type("Updated", a11y="Найти сервер")
+    app.click(cls="Fenosa::ActionTile", has="Проверить задержку")
+    app.until(lambda: ("127.0.0.1", t.fx.port) in t.fx.proxied[other], what="ping via the tested exit")
+    t.expect(("127.0.0.1", other) not in t.fx.proxied[active], "ping did not chain the two servers")
+
+
+@check
+def refresh_ping(t):
+    """Refresh is quiet by default. Opting in tests the complete updated list even under a filter."""
+    a, b, c, spare = [t.fx.server(0.25) for _ in range(4)]
+    folder = t.data(sub_auto_update="-5")
+    app = t.start(folder)
+    links = [link(a, "Alpha"), link(b, "Beta")]
+    t.subscribe(app, "ping", "Local", links)
+    app.kill()
+    with app.database() as db:
+        db.execute("UPDATE profiles SET latency=-1 WHERE name='Beta'")
+    t.fx.for_app["ping", "Happ"] = [whole(a, "Alpha"), whole(spare, "Beta")]
+    app = t.start(folder)
+    refresh = dict(cls="Fenosa::ActionTile", has="Обновить подписку")
+    idle = dict(cls="Fenosa::ActionTile", has="Проверить задержку")
+    app.click(**refresh)
+    app.until(lambda: t.fx.updates("/sub/ping") >= 2, what="manual refresh")
+    app.wait(**refresh)
+    time.sleep(1)
+    t.expect(not t.fx.times("/generate_204") and app.find(**idle), "no automatic single-server trial after refresh")
+    options_dialog(app)
+    toggle = dict(cls="QCheckBox", text="Проверять пинг после обновления")
+    t.expect(not app.wait(**toggle)["checked"], "ping after refresh is off by default")
+    app.click(**toggle)
+    app.click(cls="QPushButton", name="primary")
+    app.gone(cls="QDialog", window=OPTIONS)
+    app.click(cls="Fenosa::NavButton", text="Подключение")
+    app.key("Ctrl+F")
+    app.type("Alpha", a11y="Найти сервер")
+    app.until(lambda: names(app) == ["Alpha"], what="filtered list")
+    t.fx.for_app.clear()
+    t.fx.subscriptions["ping"] = ([*links, link(c, "Gamma")], {})
+    app.click(**refresh)
+    running = app.wait(15, cls="Fenosa::ActionTile", has="Остановить")
+    t.expect(running["about"].endswith("из 3"), "progress includes hidden and new servers")
+    app.wait(30, **idle)
+    results = stored(app)
+    t.expect(len(results) == 3 and all(ms > 0 for ms, _ in results.values()), "all three servers answered")
+    t.expect(app.wait(**idle)["about"] == "Ответили 3 из 3", "final count ignores the search filter")
+    stop(app)
+    with app.database() as db:
+        db.execute("UPDATE groups SET sub_options_json=json_set(sub_options_json, '$.refresh_on_start',json('true')) WHERE url<>''")
+        db.execute("UPDATE profiles SET latency=0")
+    app = t.start(folder)
+    app.until(lambda: all(ms > 0 for ms, _ in stored(app).values()), 30, "automatic refresh after restart")
+    app.wait(30, **idle)
+    options_dialog(app)
+    t.expect(app.wait(**toggle)["checked"], "saved setting applies to startup refresh too")
+
+
+@check
 def refresh_recovery(t):
     """A slow response must release the queue. Automatic and manual updates must release the tile."""
     port = t.fx.server()
@@ -473,6 +547,7 @@ def refresh_recovery(t):
     app.kill()
     with app.database() as db:
         db.execute("UPDATE groups SET sub_options_json=json_set(sub_options_json, '$.refresh_on_start',json('true')) WHERE url<>''")
+    change_settings(folder, sub_ping_after_refresh="true")
     t.fx.drip.add("/sub/slow")
     t.fx.subscriptions["slow"] = ([link(port, "Partial must not replace original")], {})
     app = t.start(folder)
@@ -480,12 +555,14 @@ def refresh_recovery(t):
     app.wait(5, cls="Fenosa::ActionTile", has="Обновляем подписку")
     app.wait(25, cls="Fenosa::ActionTile", has="Обновить подписку")
     t.expect(names(app) == ["Original"], "the interrupted document was discarded")
+    t.expect(not t.fx.times("/generate_204"), "no ping after a failed automatic update")
     t.fx.drip.clear()
     t.fx.subscriptions["slow"] = ([link(port, "Updated")], {})
     app.click(cls="Fenosa::ActionTile", has="Обновить подписку")
     app.until(lambda: names(app) == ["Updated"], what="manual retry without restart")
     app.wait(cls="Fenosa::ActionTile", has="Обновить подписку")
     t.expect(t.fx.updates("/sub/slow") == 3, "the same window accepted a fresh request")
+    app.until(lambda: stored(app)["Updated"][0] > 0, what="a successful retry starts the enabled ping")
 
 
 @check

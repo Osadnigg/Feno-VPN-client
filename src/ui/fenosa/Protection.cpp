@@ -321,6 +321,10 @@ namespace Fenosa {
                                        "HTTP GET показывает реальную задержку до сайта через выбранный сервер."), "muted", dialog);
         probeHint->setWordWrap(true);
         layout->addWidget(probeHint);
+        auto *after = new QCheckBox(tr("Проверять пинг после обновления"), dialog);
+        after->setChecked(initial.pingAfterRefresh);
+        after->setToolTip(tr("Проверять все серверы подписки после успешного ручного или автоматического обновления."));
+        layout->addWidget(after);
 
         layout->addSpacing(3);
         layout->addWidget(makeLabel(tr("Автообновление подписок"), "strong", dialog));
@@ -383,6 +387,7 @@ namespace Fenosa {
             autoUpdate->setChecked(true);
             minutes->setText(QStringLiteral("5"));
             respect->setChecked(false);
+            after->setChecked(false);
             error->hide();
         });
         connect(cancel, &QPushButton::clicked, dialog, &QDialog::reject);
@@ -405,6 +410,7 @@ namespace Fenosa {
                 edited.autoUpdate = autoUpdate->isChecked();
                 if (edited.autoUpdate) edited.updateMinutes = minutes->validator()->locale().toInt(minutes->text());
                 edited.respectServerInterval = respect->isChecked();
+                edited.pingAfterRefresh = after->isChecked();
                 problem = m_backend->saveCheckOptions(edited);
             }
             if (problem.isEmpty()) return dialog->accept();

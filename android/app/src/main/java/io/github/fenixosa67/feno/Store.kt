@@ -120,6 +120,7 @@ object Store {
     var onBoot = false
     var onOpen = true
     var autoUpdate = true
+    var pingAfterRefresh = false
     var wanted = false // the user has connected and not disconnected
     var wantedBoot = 0L // when the phone had started, as of that moment
     var checkedUpdates = 0L
@@ -207,6 +208,7 @@ object Store {
         onBoot = state.optBoolean("onBoot")
         onOpen = state.optBoolean("onOpen", true)
         autoUpdate = state.optBoolean("autoUpdate", true)
+        pingAfterRefresh = state.optBoolean("pingAfterRefresh", false)
         wanted = state.optBoolean("wanted")
         wantedBoot = state.optLong("wantedBoot")
         checkedUpdates = state.optLong("checkedUpdates")
@@ -230,6 +232,7 @@ object Store {
         put("theme", theme).put("sort", sort).put("blockAds", blockAds).put("ipv6", ipv6).put("lan", lan).put("dns", dns)
         put("performance", performance.json())
         put("onBoot", onBoot).put("onOpen", onOpen).put("autoUpdate", autoUpdate).put("wanted", wanted).put("wantedBoot", wantedBoot)
+        put("pingAfterRefresh", pingAfterRefresh)
         put("checkedUpdates", checkedUpdates).put("laterUpdates", laterUpdates).put("wantedUpdate", wantedUpdate).put("updateTries", updateTries)
     }
 

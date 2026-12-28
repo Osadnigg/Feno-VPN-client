@@ -199,6 +199,10 @@ namespace API {
 
     // ---- Tests of servers
 
+    libcore::SubscriptionResp Client::FetchSubscription(const libcore::SubscriptionReq &request) {
+        return ask<libcore::SubscriptionResp>({"FetchSubscription", nullptr, 23000}, request).value_or(libcore::SubscriptionResp());
+    }
+
     libcore::TestResp Client::Test(bool *rpcOK, const libcore::TestReq &request, QString *coreError, int timeoutMs) {
         return ask<libcore::TestResp>({"Test", rpcOK, timeoutMs, coreError}, request).value_or(libcore::TestResp());
     }

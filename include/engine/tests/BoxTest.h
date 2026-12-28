@@ -79,14 +79,13 @@ namespace Engine::Measuring {
 
         std::optional<ResultUpdate> takePolled(const Answer &answer) {
             const auto error = errorOf(answer);
-            // Even if it is of another box of the batch: the core gives it to one poll only.
-            session->view()->testAnswered();
             if (IsAborted(error) || !settledByPoll(answer)) return std::nullopt;
             // A box without names cannot tell whether this is its own answer.
             if (target.profiles.isEmpty()) return std::nullopt;
             const auto &outbound = answer.outbound_tag.value();
             const auto profile = Configs::dataManager->profilesRepo->GetProfile(target.profileOf(outbound));
             if (profile == nullptr || !taken.take(outbound)) return std::nullopt;
+            session->view()->testAnswered();
             return judge(profile, answer);
         }
 
@@ -102,6 +101,7 @@ namespace Engine::Measuring {
             const auto &outbound = answer.outbound_tag.value();
             const auto profile = ProfileOfAnswer(target.profileOf(outbound));
             if (profile == nullptr || IsAborted(errorOf(answer)) || !taken.take(outbound)) return std::nullopt;
+            session->view()->testAnswered();
             return judge(profile, answer);
         }
 

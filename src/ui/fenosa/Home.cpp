@@ -644,7 +644,10 @@ namespace Fenosa {
             syncListTools();
         });
         connect(m_backend, &Backend::statusChanged, this, &Home::syncStatus);
-        connect(m_backend, &Backend::latencyPending, m_list->servers(), &ServerModel::setPending);
+        connect(m_backend, &Backend::latencyPending, this, [this](const QList<int> &ids) {
+            if (!ids.isEmpty()) m_latencyIds = QSet<int>(ids.cbegin(), ids.cend());
+            m_list->servers()->setPending(ids);
+        });
         connect(m_backend, &Backend::latencySettled, m_list->servers(), &ServerModel::settle);
         connect(m_backend, &Backend::testChanged, this, &Home::syncTest);
 
@@ -740,15 +743,16 @@ namespace Fenosa {
             int answered = 0;
             int asked = 0;
             // Use the final snapshot even when testChanged precedes the last row signal.
-            m_list->servers()->reset(m_backend->servers());
+            const auto servers = m_backend->servers();
+            m_list->servers()->reset(servers);
             m_list->scrollToTop();
-            for (int row = 0; row < m_list->servers()->rowCount(); ++row) {
-                const auto &server = m_list->servers()->at(row);
-                if (server.latency == 0) continue;
+            for (const auto &server : servers) {
+                if (!m_latencyIds.contains(server.id) || server.latency == 0) continue;
                 ++asked;
                 if (server.latency > 0 || server.latency == -2) ++answered;
             }
-            m_lastLatency = tr("Ответили %1 из %2").arg(answered).arg(asked);
+            m_latencyIds.clear();
+            m_lastLatency = asked ? tr("Ответили %1 из %2").arg(answered).arg(asked) : QString();
         }
 
         if (latency) {
@@ -817,11 +821,14 @@ namespace Fenosa {
         box->addWidget(hint);
         auto *refresh = check(Home::tr("Обновлять подписку при запуске"), initial.refreshOnStart);
         auto *ping = check(Home::tr("Проверять пинг при запуске"), initial.pingOnStart);
-        auto *after = check(Home::tr("Проверять пинг после каждого обновления"), initial.pingAfterRefresh);
+        const bool all = backend->checkOptions().pingAfterRefresh;
+        auto *after = check(Home::tr("Проверять пинг после каждого обновления"), all || initial.pingAfterRefresh);
+        after->setEnabled(!all);
+        if (all) after->setToolTip(Home::tr("Включено для всех подписок в разделе «Проверки и обновления»."));
         auto *rules = check(Home::tr("Обновлять правила провайдера"), initial.importRules);
         rules->setToolTip(Home::tr("Если правила не пришли со списком серверов, Feno запросит их отдельно у провайдера. При отключении сохранятся загруженные правила."));
         for (auto *option : {refresh, ping, after, rules}) box->addWidget(option);
-        if (initial.removesUnavailable) {
+        if (initial.removesUnavailable && (!all || initial.pingAfterRefresh)) {
             auto *warning = makeLabel(Home::tr("Серверы, которые не ответят на проверку, удалятся из списка: так настроена эта подписка."), "muted", dialog);
             warning->setWordWrap(true);
             warning->setVisible(after->isChecked());
@@ -859,7 +866,7 @@ namespace Fenosa {
             if (edited.enabled) edited.minutes = minutes->text().toInt();
             edited.refreshOnStart = refresh->isChecked();
             edited.pingOnStart = ping->isChecked();
-            edited.pingAfterRefresh = after->isChecked();
+            if (!all) edited.pingAfterRefresh = after->isChecked();
             edited.importRules = rules->isChecked();
             backend->setUpdateSchedule(id, edited);
         });

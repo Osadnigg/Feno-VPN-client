@@ -5,6 +5,7 @@
 #include "include/ui/fenosa/Widgets.h"
 
 #include <QList>
+#include <QSet>
 #include <QWidget>
 
 class QLabel;
@@ -120,6 +121,7 @@ namespace Fenosa {
         ServerList *m_list;
         int m_shownSubscription = -1;
         bool m_updating = false;
+        QSet<int> m_latencyIds;
         Test::Kind m_lastTest = Test::Kind::None;
         QString m_lastLatency;
     };

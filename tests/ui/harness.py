@@ -122,6 +122,9 @@ class Fixtures:
                         host = socket.inet_ntop(socket.AF_INET6, client.recv(16))
                     target = (host, struct.unpack("!H", client.recv(2))[0])
                     self.proxied[port].append(target)
+                    # This name is reachable only through the fixture proxy.
+                    if target == ("subscription.invalid", self.port):
+                        host, target = "127.0.0.1", ("127.0.0.1", self.port)
                     # Only this computer: a test must not reach the internet.
                     if host not in ("127.0.0.1", "localhost") or kind[1] != 1:
                         client.sendall(b"\x05\x02\x00\x01" + b"\0" * 6)
