@@ -158,7 +158,7 @@ func (i *instances) start(request Request, prepare xray.Prepare) (failed map[net
 		}
 	}
 	var reasons []error
-	i.wakes = probe.NewPace(probe.SomeWakes, probe.AllWakes)
+	i.wakes = probe.WakePace()
 	i.complete, reasons = xray.StartProbes(request.XrayFullConfigs, prepare, request.QuietObservers, i.wakes)
 	failed = make(map[netip.AddrPort]error)
 	for n, reason := range reasons {

@@ -43,9 +43,11 @@ func (t *ServerTest) Cancel() { t.cancel() }
 const (
 	groupSize    = 12 // servers that share one box
 	groupsAtOnce = 3  // a silent server holds up its own group alone; each instance of Xray takes memory
-	someAtOnce   = 20 // servers, until one has answered quickly
+	fewAtOnce    = 12 // servers, until the line has turned out to have room for more
+	someAtOnce   = 20
 
 	secondTime = 2500 * time.Millisecond // so long has a server for its second try in any case
+	slowTime   = 8 * time.Second         // and so long at most, over a slow line
 
 	lookups = "UseIP" // how Xray asks the box for the addresses of a server: for all of them, and the box says which come first
 )
@@ -64,7 +66,7 @@ func (t *ServerTest) Latency(platform Platform, servers string, address string, 
 		return err
 	}
 	r := &latencyRound{ServerTest: t, platform: platform, address: address, timeout: time.Duration(timeoutMs) * time.Millisecond, mozilla: mozilla,
-		listener: listener, asks: probe.NewPace(someAtOnce, groupSize*groupsAtOnce), wakes: probe.NewPace(probe.SomeWakes, probe.AllWakes)}
+		listener: listener, asks: probe.NewPace(fewAtOnce, someAtOnce, groupSize*groupsAtOnce), wakes: probe.WakePace()}
 	entries := make([]*entry, len(all))
 	for i, server := range all {
 		entries[i] = &entry{place: int32(i), server: server}
@@ -98,8 +100,8 @@ type latencyRound struct {
 	mu       sync.Mutex
 	answered int
 	slowest  time.Duration // of the first answers
-	isLast   bool     // the silent get no further try
-	silent   []*entry // wait for the second try
+	isLast   bool          // the silent get no further try
+	silent   []*entry      // wait for the second try
 }
 
 func (r *latencyRound) run(entries []*entry) {
@@ -121,7 +123,7 @@ func (r *latencyRound) run(entries []*entry) {
 func (r *latencyRound) keep(e *entry, err error) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.isLast || choosesItself(e.server) {
+	if r.isLast {
 		return false
 	}
 	e.err = err
@@ -131,7 +133,8 @@ func (r *latencyRound) keep(e *entry, err error) bool {
 
 // secondTry measures the silent servers once more, now that the others are done. The whole list at once, with balancers that ask dozens of
 // servers each, can be too much for the line of a phone or for the provider, and then a server that works misses its time. When nobody has
-// answered, it is the network, unless there is only one server. A few go first: when none of them answers either, the servers are dead, and the user would only wait longer.
+// answered, it is the network, unless there is only one server. A few go first: when none of them answers either, the servers are dead, and
+// the user would only wait longer.
 func (r *latencyRound) secondTry() {
 	r.isLast = true
 	rest := r.silent
@@ -139,7 +142,7 @@ func (r *latencyRound) secondTry() {
 		var first []*entry
 		first, rest = probe.FewFirst(rest, probe.FewSilent)
 		before := r.answered
-		r.timeout = min(r.timeout, max(secondTime, 3*r.slowest))
+		r.timeout = min(slowTime, max(secondTime, 3*r.slowest))
 		r.run(first)
 		if r.answered > before {
 			r.run(rest)
@@ -195,12 +198,12 @@ func (r *latencyRound) group(entries []*entry) {
 			}
 			defer r.asks.Free()
 			ms, err := ask(i, bench)
+			if err != nil && r.keep(e, err) {
+				return
+			}
 			if err != nil && r.ctx.Err() == nil && choosesItself(e.server) {
 				// By now its observatory has looked around, however slow the line is.
 				ms, err = ask(i, nil)
-			}
-			if err != nil && r.keep(e, err) {
-				return
 			}
 			if err == nil {
 				r.mu.Lock()

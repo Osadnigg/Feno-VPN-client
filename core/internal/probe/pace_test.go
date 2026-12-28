@@ -10,7 +10,7 @@ import (
 )
 
 func TestPace(t *testing.T) {
-	pace := NewPace(2, 5)
+	pace := NewPace(2, 3, 5)
 	places := func() (count int) {
 		over, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
 		defer cancel()
@@ -25,12 +25,19 @@ func TestPace(t *testing.T) {
 	if got := places(); got != 2 {
 		t.Errorf("%d at first", got)
 	}
-	pace.Heard(2 * quickAnswer)
+	pace.Heard(2 * usualAnswer)
 	if got := places(); got != 2 {
 		t.Errorf("%d on a slow line", got)
 	}
 	for range 3 {
+		pace.Heard(2 * quickAnswer)
+	}
+	if got := places(); got != 3 {
+		t.Errorf("%d on a usual line", got)
+	}
+	for range 3 {
 		pace.Heard(quickAnswer / 2)
+		pace.Heard(2 * quickAnswer)
 	}
 	if got := places(); got != 5 {
 		t.Errorf("%d on a quick line", got)

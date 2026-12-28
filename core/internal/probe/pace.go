@@ -8,31 +8,32 @@ import (
 	"time"
 )
 
-// quickAnswer is a first answer, with the handshakes before it, that only comes that soon over a line with room for more.
-const quickAnswer = 500 * time.Millisecond
-
-// So many balancers look around at once before and after the line has turned out to be quick.
+// A first answer, with the handshakes before it, comes that soon only over a line with room for more.
 const (
-	SomeWakes = 2
-	AllWakes  = 8
+	quickAnswer = 500 * time.Millisecond
+	usualAnswer = 2 * time.Second
 )
 
-// Pace lets only so many go on at a time: few while nothing is known about the line, and more as soon as a server has answered quickly. On a slow
-// line dozens of handshakes at once take so long that servers which work miss their time.
+// Pace lets only so many go on at a time: few while nothing is known about the line, and more as soon as a server has answered in good time. On
+// a slow line dozens of handshakes at once take so long that servers which work miss their time.
 type Pace struct {
-	slots chan struct{}
-	extra int
-	once  sync.Once
+	slots     chan struct{}
+	some, all int
+	mu        sync.Mutex
+	open      int // how many may go on now
 }
 
-// NewPace lets some go on at first, and all once the line has turned out to be quick.
-func NewPace(some, all int) *Pace {
-	p := &Pace{slots: make(chan struct{}, all), extra: all - some}
-	for range p.extra {
+// NewPace lets a few go on at first, some over a usual line, and all over a quick one.
+func NewPace(few, some, all int) *Pace {
+	p := &Pace{slots: make(chan struct{}, all), some: some, all: all, open: few}
+	for range all - few {
 		p.slots <- struct{}{}
 	}
 	return p
 }
+
+// WakePace is how many balancers may look around at once.
+func WakePace() *Pace { return NewPace(1, 3, 8) }
 
 // Take waits for a place, and is false when the context ends first.
 func (p *Pace) Take(ctx context.Context) bool {
@@ -48,12 +49,16 @@ func (p *Pace) Free() { <-p.slots }
 
 // Heard tells how long the first answer of a server took.
 func (p *Pace) Heard(took time.Duration) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	wanted := p.open
 	if took <= quickAnswer {
-		p.once.Do(func() {
-			for range p.extra {
-				p.Free()
-			}
-		})
+		wanted = p.all
+	} else if took <= usualAnswer {
+		wanted = max(wanted, p.some)
+	}
+	for ; p.open < wanted; p.open++ {
+		p.Free()
 	}
 }
 
