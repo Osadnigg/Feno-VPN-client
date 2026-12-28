@@ -278,7 +278,7 @@ object Measure {
 
     /** The user wants to know. Behind the VPN of another app the servers may be silent, or seem slower than they are. */
     fun ask(main: MainActivity, servers: List<Server>) {
-        if (servers.isNotEmpty() && Phone.isBehindOther()) main.say("Включён другой VPN, и проверка идёт через него. Если серверы не отвечают, выключите его.")
+        if (servers.isNotEmpty() && Phone.isBehindOther()) main.say("Проверка идёт через другой VPN. Выключите его.")
         run(servers)
     }
 
