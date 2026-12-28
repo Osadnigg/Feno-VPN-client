@@ -2,6 +2,7 @@
 // FenOsa, 2026-12-21. The original FenOsa updater owns parsing, reconciliation and persistence.
 #include "include/ui/fenosa/Subscriptions.h"
 
+#include "include/configs/common/Protocols.h"
 #include "include/database/DatabaseManager.h"
 #include "include/database/GroupsRepo.h"
 #include "include/engine/services/GroupService.h"
@@ -53,8 +54,11 @@ namespace {
 
         // Server keys (vless://, ss://…) instead of a subscription; several may come in one paste.
         static bool isKeys(const QString &text) {
-            static const QRegularExpression key(R"(^(vless|vmess|trojan|ss|ssr|hysteria|hysteria2|hy2|tuic|anytls|wireguard|wg|naive\+https|mieru|socks|socks5|ssh)://\S+)");
-            return key.match(text).hasMatch();
+            const auto end = text.indexOf(QLatin1String("://"));
+            if (end <= 0 || text.size() <= end + 3 || text.at(end + 3).isSpace()) return false;
+            const auto scheme = text.left(end).toLower();
+            if (scheme == QLatin1String("http") || scheme == QLatin1String("https")) return false;
+            return scheme == QLatin1String("json") || Configs::Protocols::ForLink((scheme + QStringLiteral("://")).toStdString()) != nullptr;
         }
 
         // Where keys go: the first group without a link, made when there is none.

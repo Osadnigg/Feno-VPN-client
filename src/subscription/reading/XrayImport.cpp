@@ -24,12 +24,13 @@ namespace {
     }
 
     // Xray gave "proxySettings" up. Its tag moves to the setting that took over, unless that one is in use.
-    QJsonArray withoutProxySettings(const QJsonArray &outbounds) {
+    QJsonArray prepareOutbounds(const QJsonArray &outbounds) {
         QJsonArray result;
         for (const auto &item : outbounds) {
             auto outbound = item.toObject();
+            const bool normalized = NormalizeProtocol(outbound, QStringLiteral("protocol"));
             if (!outbound.contains("proxySettings")) {
-                result.append(item);
+                result.append(normalized ? QJsonValue(outbound) : item);
                 continue;
             }
             const auto tag = outbound.take("proxySettings").toObject()["tag"].toString();
@@ -84,7 +85,7 @@ namespace {
     // Balancers and chains only work as a whole, so a complete config is run as it is.
     void importConfig(QJsonObject config, int number, Collector &collector) {
         if (!config.contains("outbounds")) return;
-        if (config["outbounds"].isArray()) config["outbounds"] = withoutProxySettings(config["outbounds"].toArray());
+        if (config["outbounds"].isArray()) config["outbounds"] = prepareOutbounds(config["outbounds"].toArray());
         // FenOsa listens in place of the config's own client port. Other listeners could only collide with something.
         Configs::KeepXrayClientListener(config);
         RepairMissingFallback(config);
@@ -132,7 +133,7 @@ namespace {
     }
 
     void importOutbounds(const QJsonArray &written, Collector &collector) {
-        const auto outbounds = withoutProxySettings(written);
+        const auto outbounds = prepareOutbounds(written);
         const DialChains chains(outbounds);
         for (qsizetype i = 0; i < outbounds.size(); ++i) {
             const auto outbound = outbounds[i].toObject();
@@ -162,7 +163,7 @@ namespace {
             if (!json.object()["routing"].toObject()["balancers"].toArray().isEmpty()) return importConfig(json.object(), 1, collector);
             return importOutbounds(json.object()["outbounds"].toArray(), collector);
         case JsonFormat::XrayOutbounds: return importOutbounds(json.array(), collector);
-        case JsonFormat::XrayOutbound: return importOutbound(json.object(), 1, collector);
+        case JsonFormat::XrayOutbound: return importOutbounds(QJsonArray{json.object()}, collector);
         default: return;
         }
     }

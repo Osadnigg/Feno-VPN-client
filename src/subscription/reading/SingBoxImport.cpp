@@ -40,7 +40,8 @@ namespace {
 
     void importEntry(const QJsonValue &item, EntryKind kind, int number, Collector &collector) {
         if (!item.isObject()) return;
-        const auto entry = item.toObject();
+        auto entry = item.toObject();
+        NormalizeProtocol(entry, QStringLiteral("type"));
         const Label label = [&] { return EntryLabel(kind, entry["tag"].toString(), number); };
         if (entry.isEmpty()) return collector.refuse(label, {WarningNote(QCoreApplication::translate("Validation", "Empty object."))});
         const auto type = entry["type"].toString();
@@ -116,7 +117,10 @@ namespace {
     }
 
     void ImportSingBoxOutbound(const QJsonObject &outbound, std::string_view text, Collector &collector) {
-        auto server = CustomServer(Configs::Custom::CustomOutbound, AsText(text));
+        auto entry = outbound;
+        const auto config = NormalizeProtocol(entry, QStringLiteral("type"))
+            ? QString::fromUtf8(QJsonDocument(entry).toJson(QJsonDocument::Compact)) : AsText(text);
+        auto server = CustomServer(Configs::Custom::CustomOutbound, config);
         collector.add({std::move(server)}, [&] { return EntryLabel(EntryKind::SingBoxOutbound, outbound["tag"].toString(), 1); });
     }
 

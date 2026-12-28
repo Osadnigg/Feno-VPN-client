@@ -463,6 +463,39 @@ def adblock(t):
 
 
 @check
+def protocol_case(t):
+    """Only protocol identifiers are case insensitive, including in the paste dialog."""
+    user = "11111111-2222-3333-4444-555555555555"
+    uri = f"VLESS://{user}@a.example.com:443?security=none&type=tcp&encryption=none#CaseTag"
+    app = t.start(t.data(sub_auto_update="-5"))
+    app.type(uri, a11y="Вставьте ссылку на подписку")
+    app.click(cls="Fenosa::PillButton", text="Вручную")
+    app.type(uri, cls="QLineEdit", a11y="Ссылка или ключ от провайдера")
+    app.click(cls="QPushButton", name="primary")
+    app.until(lambda: app.find(name="servers") and names(app) == ["CaseTag"], what="pasted uppercase VLESS")
+    stop(app)
+    links = [uri, f"vless://{user}@b.example.com:443#OtherTag",
+             "TrOjAn://CaseSecret@c.example.com:443#MixedTag"]
+    app = t.start(t.data(sub_auto_update="-5"))
+    t.subscribe(app, "spelling", "Protocols", links)
+    entries = stored(app)
+    t.expect(set(entries) == {"CaseTag", "OtherTag", "MixedTag"} and "CaseSecret" in entries["MixedTag"][1],
+             "schemes ignore case, labels and passwords keep it")
+    for title, body in (
+        ("SingTag", [{"type": "VLESS", "server": "s.example.com", "server_port": 443, "uuid": user, "tag": "SingTag"}]),
+        ("XrayTag", [{"remarks": "XrayTag", "outbounds": [{"protocol": "VlEsS", "tag": "ProxyTag",
+            "settings": {"vnext": [{"address": "x.example.com", "port": 443, "users": [{"id": user, "encryption": "none"}]}]}}]}]),
+        ("ClashTag", ["proxies:", f"  - {{name: ClashTag, type: VLESS, server: c.example.com, port: 443, uuid: {user}}}"]),
+    ):
+        t.fx.subscriptions["spelling"] = (body, {})
+        app.click(cls="Fenosa::ActionTile", has="Обновить подписку")
+        app.until(lambda: names(app) == [title], 15, f"case insensitive import of {title}")
+        if title == "XrayTag":
+            config = stored(app)[title][1]
+            t.expect("ProxyTag" in config and "VlEsS" not in config, "normalized the Xray protocol but kept its tag")
+
+
+@check
 def refresh_route(t):
     """Subscription requests use the active exit. A ping still dials each tested server independently."""
     active, other = t.fx.server(), t.fx.server()

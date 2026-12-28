@@ -84,6 +84,46 @@ func TestBadLinksAreSkipped(t *testing.T) {
 	}
 }
 
+func TestVLESSCase(t *testing.T) {
+	for _, raw := range []string{
+		"vless://" + id + "@a.example.com:443#CaseTag",
+		`{"type":"vless","tag":"CaseTag","server":"a.example.com","server_port":443,"uuid":"` + id + `"}`,
+		`{"outbounds":[{"protocol":"vless","tag":"CaseTag","settings":{"vnext":[{"address":"a.example.com","port":443,"users":[{"id":"` + id + `","encryption":"none"}]}]}}]}`,
+		"proxies:\n  - {name: CaseTag, type: vless, server: a.example.com, port: 443, uuid: " + id + "}",
+	} {
+		var baseline string
+		for _, kind := range []string{"vless", "VLESS", "Vless"} {
+			d := readDocument([]byte(strings.Replace(raw, "vless", kind, 1)))
+			if len(d.Servers) != 1 || d.Servers[0].Type != "VLESS" || d.Servers[0].Name != "CaseTag" {
+				t.Fatalf("%s (%s): unexpected server or name, %s", raw, kind, d.Problem)
+			}
+			if problem := checkServer(d.Servers[0]); problem != "" {
+				t.Fatal(problem)
+			}
+			got := string(mustJSON(d.Servers[0]))
+			if baseline != "" && got != baseline {
+				t.Errorf("%s (%s): different configuration", raw, kind)
+			}
+			baseline = got
+		}
+	}
+}
+
+func TestProtocolCase(t *testing.T) {
+	for _, raw := range []string{
+		"trojan://PaSsWoRd@a.example.com:443#CaseTag",
+		`{"type":"trojan","tag":"CaseTag","server":"a.example.com","server_port":443,"password":"PaSsWoRd"}`,
+		`{"protocol":"trojan","tag":"CaseTag","settings":{"servers":[{"address":"a.example.com","port":443,"password":"PaSsWoRd"}]}}`,
+		"proxies:\n  - {name: CaseTag, type: trojan, server: a.example.com, port: 443, password: PaSsWoRd}",
+	} {
+		lower := readDocument([]byte(raw))
+		mixed := readDocument([]byte(strings.Replace(raw, "trojan", "TrOjAn", 1)))
+		if len(lower.Servers) != 1 || len(mixed.Servers) != 1 || string(mustJSON(lower.Servers)) != string(mustJSON(mixed.Servers)) {
+			t.Error("protocol spelling changed the imported Trojan server")
+		}
+	}
+}
+
 func TestDocuments(t *testing.T) {
 	trojan := "trojan://pw@a.example.com:443?sni=b.com#"
 	happ := "happ://routing/onadd/" + pack(object{"Name": "x", "GlobalProxy": "true", "DirectSites": []string{"geosite:ru"}})

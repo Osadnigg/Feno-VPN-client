@@ -61,7 +61,7 @@ namespace Subscription {
             // Without an address in the usual place it counts as real.
             void outbound(const QJsonObject &outbound, const QString &title) {
                 static const QSet<QString> withoutServer{"freedom", "blackhole", "dns", "loopback", "direct", "block", "selector", "urltest"};
-                if (withoutServer.contains(outbound["protocol"_L1].toString(outbound["type"_L1].toString()))) return;
+                if (withoutServer.contains(outbound["protocol"_L1].toString(outbound["type"_L1].toString()).toLower())) return;
                 const auto own = title.isEmpty() ? outbound["tag"_L1].toString() : title;
                 if (outbound.contains("server"_L1)) return server(outbound["server"_L1].toString(), portOf(outbound["server_port"_L1]), own);
                 const auto settings = outbound["settings"_L1].toObject();

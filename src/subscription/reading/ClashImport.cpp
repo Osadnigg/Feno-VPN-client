@@ -76,7 +76,8 @@ namespace {
 
     // The object of the YAML reader takes several kilobytes, so it lives only here, one at a time.
     ProxyFacts readProxy(const fkyaml::node &entry) {
-        const auto proxy = clash::ReadEntry(entry);
+        auto proxy = clash::ReadEntry(entry);
+        proxy.type = QString::fromStdString(proxy.type).toLower().toStdString();
         ProxyFacts facts{.name = QString::fromStdString(proxy.name), .type = QString::fromStdString(proxy.type)};
         const auto *protocol = Configs::Protocols::ForClash(proxy.type);
         if (protocol == nullptr) return facts;

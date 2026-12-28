@@ -57,6 +57,7 @@ namespace {
         }
         cargo.name = cargo.server.value("tag").toString();
         const bool isXray = cargo.server.contains("protocol");
+        NormalizeProtocol(cargo.server, isXray ? QStringLiteral("protocol") : QStringLiteral("type"));
         cargo.type = isXray ? QLatin1String("xray") + cargo.server.value("protocol").toString() : cargo.server.value("type").toString();
         if (!isXray) cargo.problem = Configs::RefusedForeignType(cargo.type);
         return cargo;
@@ -112,7 +113,7 @@ namespace {
         collector.add(std::move(candidate), [&] { return LinkLabel(link, server->outbound.get()); });
     }
 
-    // The link of another app, one with a misspelled scheme, or one FenOsa does not know. Plain text is passed over.
+    // The link of another app or one FenOsa does not know. Plain text is passed over.
     void explain(std::string_view line, Collector &collector) {
         if (IsRoutingLink(line)) return;
         const auto link = AsText(line);
@@ -126,11 +127,7 @@ namespace {
         }
         const auto scheme = AsText(SchemeOf(line));
         if (scheme.isEmpty()) return;
-        const auto lower = scheme.toLower();
-        const bool isMisspelled = lower == QLatin1String("json") || Configs::Protocols::ForLink((lower + "://").toStdString()) != nullptr;
-        const auto remark = isMisspelled
-            ? QCoreApplication::translate("Validation", "Write the link type in lower case: \"%1://\", not \"%2://\".").arg(lower, scheme)
-            : QCoreApplication::translate("Validation", "Unsupported link type \"%1://\".").arg(scheme);
+        const auto remark = QCoreApplication::translate("Validation", "Unsupported link type \"%1://\".").arg(scheme);
         collector.refuse([&] { return LinkLabel(link); }, {WarningNote(remark)});
     }
 
@@ -143,6 +140,13 @@ namespace {
     void ImportLink(std::string_view line, const QString &name, Collector &collector) {
         const bool isComment = line.starts_with('#') || line.starts_with("//");
         if (isComment || line.size() < 2) return;
+        const auto scheme = SchemeOf(line);
+        std::string normalized;
+        if (scheme.find_first_of("ABCDEFGHIJKLMNOPQRSTUVWXYZ") != std::string_view::npos) {
+            normalized = AsText(scheme).toLower().toStdString();
+            normalized.append(line.substr(scheme.size()));
+            line = normalized;
+        }
         if (line.starts_with("json://")) return importCarrier(AsText(line), CarrierKind::Json, collector);
         if (isOwnCarrier(line)) return importCarrier(AsText(line), CarrierKind::Own, collector);
         if (const auto *protocol = Configs::Protocols::ForLink(line)) return importServer(*protocol, line, name, collector);

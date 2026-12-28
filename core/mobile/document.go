@@ -177,12 +177,21 @@ var singNames = map[string]string{
 	"shadowtls": "ShadowTLS", "ssh": "SSH", "snell": "Snell", "mieru": "Mieru",
 }
 
+// Normalize the protocol in the outbound passed to the core, leaving tags,
+// credentials and other case-sensitive data untouched.
+func normalizeProtocol(entry map[string]any, key string) {
+	if name, ok := entry[key].(string); ok {
+		entry[key] = strings.ToLower(name)
+	}
+}
+
 func (d *document) addSingBox(data []byte) {
 	var outbound map[string]any
 	if json.Unmarshal(data, &outbound) != nil {
 		d.add(nil, errors.New("ответ провайдера повреждён"))
 		return
 	}
+	normalizeProtocol(outbound, "type")
 	kind, _ := outbound["type"].(string)
 	name, known := singNames[kind]
 	if !known {
@@ -303,6 +312,7 @@ func (d *document) addXray(data []byte, isAlone bool) {
 			continue
 		}
 		tag := textOf(outbound["tag"])
+		normalizeProtocol(outbound, "protocol")
 		switch protocol := textOf(outbound["protocol"]); protocol {
 		case "freedom":
 			actions[tag] = toDirect
@@ -645,6 +655,7 @@ func (d *document) readClash(body []byte) {
 }
 
 func clashServer(p map[string]any) (*Server, error) {
+	normalizeProtocol(p, "type")
 	get := func(keys ...string) string {
 		for _, key := range keys {
 			if value := textOf(p[key]); value != "" {

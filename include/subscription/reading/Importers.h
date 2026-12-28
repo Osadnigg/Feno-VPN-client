@@ -12,6 +12,15 @@
 
 // The readers of the single formats. Each passes what it finds to the collector, in the order of the document.
 namespace Subscription::Reading {
+    // Normalize only the protocol identifier. Tags, passwords and paths are case-sensitive.
+    inline bool NormalizeProtocol(QJsonObject &entry, const QString &key) {
+        const auto written = entry.value(key).toString();
+        const auto lower = written.toLower();
+        if (lower == written) return false;
+        entry.insert(key, lower);
+        return true;
+    }
+
     // One of the four formats of Xray.
     void ImportXray(const QJsonDocument &json, JsonFormat format, Collector &collector);
 

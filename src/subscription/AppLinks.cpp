@@ -142,11 +142,6 @@ namespace {
         const bool web = scheme == QLatin1String("http") || scheme == QLatin1String("https");
         return web && url.isValid() && !url.host().isEmpty() ? address : QString();
     }
-
-    bool isServerLink(const QString &link) {
-        const auto utf8 = link.toUtf8();
-        return Configs::Protocols::ForLink(Subscription::Text::bytes(utf8)) != nullptr;
-    }
 }
 
 namespace Subscription {
@@ -166,7 +161,7 @@ namespace Subscription {
         const auto parts = partsOf(link);
         if (!parts || parts->scheme == QLatin1String("http") || parts->scheme == QLatin1String("https")) return {};
         // A server may be called "add" or "import" as well.
-        if (isServerLink(link)) return {};
+        if (Configs::Protocols::ForLink((parts->scheme + QStringLiteral("://")).toStdString())) return {};
 
         AppLink opened;
         if (!Fenosa::Compat::isLinkScheme(parts->scheme) && isEncrypted(parts->command)) {
