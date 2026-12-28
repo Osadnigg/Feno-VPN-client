@@ -68,6 +68,10 @@ func TestStartAndStop(t *testing.T) {
 		t.Errorf("read %q through the box", content)
 	}
 
+	waitFor(t, func() bool { // the answer can be here a moment before it is counted
+		now, err := c.QueryConnections(nil, &gen.QueryConnectionsReq{})
+		return err == nil && len(now.Active) == 1 && now.Active[0].GetDownload() > 0
+	})
 	seen, err := c.QueryConnections(nil, &gen.QueryConnectionsReq{})
 	if err != nil || len(seen.Active) != 1 {
 		t.Fatalf("connections: %v, %v", seen, err)
