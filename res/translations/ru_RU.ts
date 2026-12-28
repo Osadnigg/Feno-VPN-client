@@ -3081,10 +3081,6 @@ Feno продолжает попытки в фоне; перезапуск Feno 
         <translation>Сервер OpenConnect</translation>
     </message>
     <message>
-        <source>Write the link type in lower case: &quot;%1://&quot;, not &quot;%2://&quot;.</source>
-        <translation>Пишите тип ссылки строчными буквами: «%1://», а не «%2://».</translation>
-    </message>
-    <message>
         <source>Unsupported link type &quot;%1://&quot;.</source>
         <translation>Неподдерживаемый тип ссылки «%1://».</translation>
     </message>
