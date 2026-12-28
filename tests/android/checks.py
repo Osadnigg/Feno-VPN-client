@@ -879,7 +879,9 @@ class Checks:
             for turn in range(1, 4):
                 self.to_the_top()
                 started = time.time()
-                p.tap("Проверить задержку", wait=2)
+                p.tap("Проверить задержку", wait=0.5 if turn == 2 else 2)
+                if turn == 2: # the first turn has left latencies, so that the servers have an order to change
+                    self.in_order_meanwhile()
                 p.wait("Проверить задержку", 90)
                 took = time.time() - started
                 time.sleep(2)
@@ -898,6 +900,25 @@ class Checks:
             self.to_the_top()
             p.tap("Обновить подписку", wait=3)
             self.seek("Простой сервер")
+
+    def in_order_meanwhile(self):
+        """The list sorts itself while the answers come in: the latencies rise from the top, and the servers that are still asked come below."""
+        p, good, wrong = self.phone, 0, []
+        while True:
+            nodes = p.look()
+            if not p.find("Остановить проверку", nodes):
+                break
+            found = [re.search(r", (…|\d+ мс|нет ответа)$", node["about"]) for node in nodes]
+            shown = [match[1] for match in found if match]
+            values = [int(word.split()[0]) if word.endswith("мс") else 10 ** 6 if word == "…" else 10 ** 7 for word in shown]
+            if values != sorted(values):
+                wrong.append(shown)
+            elif any(value < 10 ** 6 for value in values):
+                good += 1
+        print(f"    during the check the list was seen in order {good} times, out of order {len(wrong)} times {wrong[:2]}", flush=True)
+        # One look can fall into the moment in which the rows change.
+        if len(wrong) > 1:
+            raise Failed(f"the list is out of order while the servers are asked: {wrong}")
 
     def saved(self, name):
         """What Feno has saved. Emulators let the shell read it."""

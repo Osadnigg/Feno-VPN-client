@@ -32,28 +32,67 @@ namespace Fenosa {
 
     // ---- ServerModel ----
 
-    void ServerModel::arrange() {
-        m_rows.clear();
-        m_rows.reserve(m_servers.size());
+    QList<int> ServerModel::arranged() const {
+        QList<int> rows;
+        rows.reserve(m_servers.size());
         const auto words = m_query.split(' ', Qt::SkipEmptyParts);
         for (int i = 0; i < m_servers.size(); ++i) {
             const auto &server = m_servers[i];
             const bool match = std::ranges::all_of(words, [&](const QString &word) {
                 return server.name.contains(word, Qt::CaseInsensitive) || flagCode(server.flag).compare(word, Qt::CaseInsensitive) == 0;
             });
-            if (match) m_rows.append(i);
+            if (match) rows.append(i);
         }
         const auto weight = [](int latency) { return latency > 0 ? latency : latency == -2 ? INT_MAX - 3 : latency == 0 ? INT_MAX - 2 : INT_MAX - 1; };
-        std::ranges::stable_sort(m_rows, [&](int a, int b) {
+        // During a check of the list the answers gather at the top, below them wait the servers that are still being asked, in the
+        // order they had, and the silent ones come last. A server that is asked alone keeps its place until it has answered.
+        const auto part = [this](const Server &server) {
+            if (server.latency == -1 || server.latency == -3) return 2;
+            return server.latency == 0 || (m_asksMany && pending(server.id)) ? 1 : 0;
+        };
+        std::ranges::stable_sort(rows, [&](int a, int b) {
             const auto &x = m_servers[a];
             const auto &y = m_servers[b];
             // Favourites are pinned above the rest, sorted among themselves. Ties keep the provider's order.
             if (x.favorite != y.favorite) return x.favorite;
+            if (part(x) != part(y)) return part(x) < part(y);
             return weight(x.latency) < weight(y.latency);
         });
+        return rows;
+    }
+
+    void ServerModel::adopt(const QList<int> &rows) {
+        m_rows = rows;
+        m_outOfOrder = false;
         m_rowOf.clear();
         m_rowOf.reserve(m_rows.size());
         for (int row = 0; row < m_rows.size(); ++row) m_rowOf.insert(m_servers.at(m_rows.at(row)).id, row);
+    }
+
+    void ServerModel::rearrange() {
+        m_outOfOrder = true;
+        if (m_held) return;
+        const auto rows = arranged();
+        if (rows == m_rows) {
+            m_outOfOrder = false;
+            return;
+        }
+        emit layoutAboutToBeChanged({}, VerticalSortHint);
+        const auto before = persistentIndexList();
+        QList<int> ids;
+        ids.reserve(before.size());
+        for (const auto &index : before) ids.append(at(index.row()).id);
+        adopt(rows);
+        QModelIndexList after;
+        after.reserve(ids.size());
+        for (const int id : ids) after.append(index(rowOf(id)));
+        changePersistentIndexList(before, after);
+        emit layoutChanged({}, VerticalSortHint);
+    }
+
+    void ServerModel::hold(bool on) {
+        m_held = on;
+        if (!on && m_outOfOrder) rearrange();
     }
 
     void ServerModel::reset(const QList<Server> &servers) {
@@ -62,18 +101,20 @@ namespace Fenosa {
         m_tags.clear();
         m_byId.clear();
         for (int i = 0; i < m_servers.size(); ++i) m_byId.insert(m_servers[i].id, i);
-        arrange();
+        adopt(arranged());
         endResetModel();
     }
 
     void ServerModel::update(const QList<Server> &servers) {
-        // Rows keep their places while results come in, or they would jump from under the pointer.
         for (const auto &server : servers) {
             const auto it = m_byId.constFind(server.id);
             if (it == m_byId.cend()) continue;
+            if (m_servers[*it].latency != server.latency || m_servers[*it].favorite != server.favorite) m_outOfOrder = true;
             m_servers[*it] = server;
             m_tags.remove(server.id);
         }
+        // Every answer goes to its place at once.
+        if (m_outOfOrder) rearrange();
         if (servers.size() > 32) {
             if (!m_rows.isEmpty()) emit dataChanged(index(0), index(static_cast<int>(m_rows.size()) - 1));
             return;
@@ -85,6 +126,8 @@ namespace Fenosa {
     void ServerModel::setPending(const QList<int> &ids) {
         if (ids.isEmpty() && m_pending.isEmpty()) return;
         m_pending = QSet<int>(ids.cbegin(), ids.cend());
+        m_asksMany = m_pending.size() > 1;
+        rearrange();
         if (!m_rows.isEmpty()) emit dataChanged(index(0), index(rowCount() - 1));
         emit pendingChanged();
     }
@@ -93,6 +136,7 @@ namespace Fenosa {
         // The backend sends the new row data immediately after this signal.
         if (m_pending.isEmpty()) return;
         for (int id : ids) m_pending.remove(id);
+        m_outOfOrder = true;
         if (m_pending.isEmpty()) emit pendingChanged();
     }
 
@@ -100,7 +144,7 @@ namespace Fenosa {
         if (query == m_query) return;
         beginResetModel();
         m_query = query;
-        arrange();
+        adopt(arranged());
         endResetModel();
     }
 
@@ -317,6 +361,7 @@ namespace Fenosa {
 
     void ServerList::hideEvent(QHideEvent *event) {
         m_wave.stop();
+        m_model->hold(false);
         QListView::hideEvent(event);
     }
 
@@ -352,6 +397,12 @@ namespace Fenosa {
         QListView::mouseMoveEvent(event);
     }
 
+    void ServerList::mousePressEvent(QMouseEvent *event) {
+        // An answer that comes during a click must not put another server under the pointer.
+        if (event->button() == Qt::LeftButton) m_model->hold(true);
+        QListView::mousePressEvent(event);
+    }
+
     void ServerList::leaveEvent(QEvent *event) {
         m_heart = -1;
         QListView::leaveEvent(event);
@@ -361,10 +412,14 @@ namespace Fenosa {
     void ServerList::mouseReleaseEvent(QMouseEvent *event) {
         const QModelIndex index = indexAt(event->position().toPoint());
         QListView::mouseReleaseEvent(event);
+        if (event->button() != Qt::LeftButton) return;
         // Press and release on the same row, so a cancelled click does nothing.
-        if (event->button() != Qt::LeftButton || !index.isValid() || index != currentIndex()) return;
-        const auto &server = m_model->at(index.row());
-        if (ServerDelegate::heartRect(visualRect(index)).contains(event->position().toPoint())) emit favoriteToggled(server.id, !server.favorite);
+        const bool clicked = index.isValid() && index == currentIndex();
+        const Server server = clicked ? m_model->at(index.row()) : Server();
+        const bool onHeart = clicked && ServerDelegate::heartRect(visualRect(index)).contains(event->position().toPoint());
+        m_model->hold(false);
+        if (!clicked) return;
+        if (onHeart) emit favoriteToggled(server.id, !server.favorite);
         else emit picked(server.id);
     }
 

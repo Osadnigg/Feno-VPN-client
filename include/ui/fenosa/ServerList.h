@@ -28,6 +28,7 @@ namespace Fenosa {
         bool hasPending() const { return !m_pending.isEmpty(); }
         void setQuery(const QString &query);
         void setStatus(const Status &status, int chosen);
+        void hold(bool on); // rows stay where they are while a mouse button is down
 
         int rowCount(const QModelIndex &parent = {}) const override { return parent.isValid() ? 0 : static_cast<int>(m_rows.size()); }
         QVariant data(const QModelIndex &index, int role) const override;
@@ -45,9 +46,14 @@ namespace Fenosa {
         void pendingChanged();
 
     private:
-        void arrange();
+        QList<int> arranged() const;
+        void adopt(const QList<int> &rows);
+        void rearrange();
 
         QSet<int> m_pending;
+        bool m_asksMany = false;
+        bool m_outOfOrder = false;
+        bool m_held = false;
         std::function<QList<ServerTag>(int)> m_tagSource;
         mutable QHash<int, QList<ServerTag>> m_tags; // of the rows that were on screen
 
@@ -93,6 +99,7 @@ namespace Fenosa {
         void hideEvent(QHideEvent *event) override;
         void paintEvent(QPaintEvent *event) override;
         void mouseMoveEvent(QMouseEvent *event) override;
+        void mousePressEvent(QMouseEvent *event) override;
         void mouseReleaseEvent(QMouseEvent *event) override;
         void leaveEvent(QEvent *event) override;
         void keyPressEvent(QKeyEvent *event) override;

@@ -620,7 +620,10 @@ namespace Fenosa {
         connect(m_refresh, &QAbstractButton::clicked, this, [this] { m_backend->refreshSubscription(m_backend->subscription()); });
         connect(m_latency, &QAbstractButton::clicked, this, [this] {
             if (m_latency->running()) m_backend->stopTest();
-            else m_backend->testLatency(m_list->servers()->shownIds());
+            else {
+                m_list->scrollToTop(); // where the answers gather
+                m_backend->testLatency(m_list->servers()->shownIds());
+            }
         });
         connect(m_search, &QLineEdit::textChanged, this, [this](const QString &text) {
             m_list->servers()->setQuery(text.trimmed());
@@ -744,8 +747,9 @@ namespace Fenosa {
             int asked = 0;
             // Use the final snapshot even when testChanged precedes the last row signal.
             const auto servers = m_backend->servers();
+            const int at = m_list->verticalScrollBar()->value();
             m_list->servers()->reset(servers);
-            m_list->scrollToTop();
+            m_list->verticalScrollBar()->setValue(at);
             for (const auto &server : servers) {
                 if (!m_latencyIds.contains(server.id) || server.latency == 0) continue;
                 ++asked;

@@ -406,7 +406,12 @@ class HomePage(activity: MainActivity) : Page(activity) {
     private fun refreshServers(item: Subscription?) {
         val all = item?.servers.orEmpty()
         val sorted = when (Store.sort) {
-            "ms" -> all.sortedBy { server -> Store.ms[server.key]?.takeIf { it > 0 } ?: Int.MAX_VALUE }
+            // During a check of the list the answers gather at the top, below them wait the servers that are still being asked, in the
+            // order they had, and the silent ones come last. A server that is asked alone keeps its place until it has answered.
+            "ms" -> all.sortedWith(compareBy({ server ->
+                val ms = Store.ms[server.key]
+                if (ms == 0) 2 else if (ms == null || Measure.all > 1 && Measure.isWaiting(server)) 1 else 0
+            }, { server -> Store.ms[server.key]?.takeIf { it > 0 } ?: Int.MAX_VALUE }))
             "name" -> all.sortedBy { it.name.lowercase() }
             else -> all
         }

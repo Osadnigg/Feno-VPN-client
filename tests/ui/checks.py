@@ -2014,6 +2014,42 @@ def latency(t):
     t.expect("Быстрый" in hero and "Отключено" not in hero, f"nobody answered: {hero}")
 
 
+@check
+def live_order(t):
+    """The list sorts itself while the answers come in. A favourite stays first whatever its latency, a silent server goes last."""
+    fast, middle, slow, dead = t.fx.server(0.01), t.fx.server(0.4), t.fx.server(1.2), t.fx.server(dead=True)
+    folder = t.data(sub_auto_update="-5")
+    app = t.start(folder)
+    t.subscribe(app, "one", "Локальная", [link(dead, "Молчит"), link(slow, "Любимый"), link(middle, "Средний"), link(fast, "Быстрый")])
+    app.kill()
+    with app.database() as db:
+        number = db.execute("SELECT id FROM profiles WHERE name = 'Любимый'").fetchone()[0]
+        db.execute("UPDATE groups SET pinned_json = ? WHERE url <> ''", (json.dumps([number]),))
+        for name, ms in (("Молчит", 5), ("Средний", 7), ("Быстрый", 900)): # of another day, and all wrong by now
+            db.execute("UPDATE profiles SET latency = ? WHERE name = ?", (ms, name))
+    app = t.start(folder)
+    t.expect(names(app) == ["Любимый", "Молчит", "Средний", "Быстрый"], f"before the check: {names(app)}")
+    running = dict(cls="Fenosa::ActionTile", has="Остановить")
+    app.click(cls="Fenosa::ActionTile", has="Проверить задержку")
+    app.wait(20, **running)
+    seen, end = [], time.time() + 60
+    while time.time() < end:
+        order = names(app)
+        if not app.find(**running):
+            break
+        if not seen or seen[-1] != order:
+            seen.append(order)
+        time.sleep(0.03)
+    final = ["Любимый", "Быстрый", "Средний", "Молчит"]
+    t.expect(final in seen, f"in order before the check has ended: {seen}")
+    t.expect(all(order[0] == "Любимый" for order in seen), f"the favourite never leaves its place: {seen}")
+    app.wait(30, cls="Fenosa::ActionTile", has="Проверить задержку")
+    t.expect(names(app) == final, f"after the check: {names(app)}")
+    # A click takes the server that is under the pointer now.
+    app.send("row", sel={"name": "servers"}, n=1, x=120)
+    app.until(lambda: "Быстрый" in app.wait(cls="Fenosa::Hero")["a11y"], what="the clicked server is chosen")
+
+
 def run(name, exe):
     case = Case(exe)
     begin = time.time()
