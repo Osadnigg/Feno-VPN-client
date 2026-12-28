@@ -93,16 +93,17 @@ type observers struct {
 	wakes atomic.Int32
 	found bool
 	wake  func()
+	looks time.Duration // how long it looks around
 }
 
 func (o *observers) Blind(tag string) bool { return o.blind[tag] }
 
-func (o *observers) Wake(context.Context, string) bool {
+func (o *observers) Wake(context.Context, string) (time.Time, bool) {
 	o.wakes.Add(1)
 	if o.wake != nil {
-		o.wake()
+		time.AfterFunc(o.looks*3/4, o.wake)
 	}
-	return o.found
+	return time.Now().Add(o.looks), o.found
 }
 
 func TestAskSilentAgain(t *testing.T) {
@@ -159,21 +160,22 @@ func TestAskSilentAgain(t *testing.T) {
 	}
 }
 
-// The fallback refuses at once, and the observatory finds a server only a while after it has woken.
+// The fallback is dead, and the observatory finds a server a while after it has woken, or even after it should have.
 func TestURLTestAsksAgain(t *testing.T) {
 	world := newWorld(t, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), noNames)
-	const timeout = 3 * time.Second
+	const timeout, looks = 3 * time.Second, 1500 * time.Millisecond
 	for _, test := range []struct {
 		name   string
 		after  time.Duration
 		hangs  bool // the fallback says nothing instead of refusing
 		wanted bool
+		over   time.Duration
 	}{
-		{"soon", 700 * time.Millisecond, false, true}, {"too late", time.Hour, false, false},
-		{"soon, and the fallback hangs", 700 * time.Millisecond, true, true}, {"too late, and the fallback hangs", time.Hour, true, false},
+		{"soon", 400 * time.Millisecond, false, true, looks}, {"later", 2 * time.Second, false, true, looks + timeout*2/3}, {"too late", time.Hour, false, false, looks + timeout},
+		{"soon, and the fallback hangs", 400 * time.Millisecond, true, true, looks}, {"later, and the fallback hangs", 2 * time.Second, true, true, looks + timeout*2/3},
+		{"too late, and the fallback hangs", time.Hour, true, false, looks + timeout},
 	} {
 		var known atomic.Int64
-		known.Store(int64(time.Hour))
 		begin := time.Now()
 		box := newTestBox(&outbound{tag: "exit", dial: func(ctx context.Context, network string, to M.Socksaddr) (net.Conn, error) {
 			if time.Since(begin) < time.Duration(known.Load()) {
@@ -185,9 +187,10 @@ func TestURLTestAsksAgain(t *testing.T) {
 			}
 			return world.dial(ctx, network, to)
 		}})
-		asleep := &observers{blind: map[string]bool{"exit": true}, found: true, wake: func() { known.Store(int64(time.Since(begin) + test.after)) }}
+		known.Store(int64(test.after))
+		asleep := &observers{blind: map[string]bool{"exit": true}, found: true, looks: looks}
 		result := BatchURLTest(t.Context(), box, []string{"exit"}, "http://a.fenosa-test.com/", 1, timeout, asleep)[0]
-		if took := time.Since(begin); (result.Error == nil) != test.wanted || asleep.wakes.Load() != 1 || took > timeout+300*time.Millisecond {
+		if took := time.Since(begin); (result.Error == nil) != test.wanted || asleep.wakes.Load() != 1 || took > test.over {
 			t.Errorf("%s: %v after %v, woken %d times", test.name, result.Error, took, asleep.wakes.Load())
 		}
 	}
@@ -207,6 +210,7 @@ func TestURLTestWakesObservers(t *testing.T) {
 		quick   = 0
 		slow    = 80 * time.Millisecond
 		dead    = 2 * time.Second
+		looks   = 300 * time.Millisecond
 	)
 	for _, test := range []struct {
 		name           string
@@ -220,13 +224,14 @@ func TestURLTestWakesObservers(t *testing.T) {
 		{name: "the balancer finds a quicker server", blind: true, found: true, before: slow, after: quick, wakes: 1, wanted: true, below: slow, over: time.Second},
 		{name: "a connection gets a slower server", blind: true, found: true, before: quick, after: slow, wakes: 1, wanted: true, atLeast: slow, below: timeout, over: time.Second},
 		{name: "the balancer finds a dead server", blind: true, found: true, before: quick, after: dead, wakes: 1, wanted: true, below: slow, over: time.Second},
-		{name: "the observatory does not start", blind: true, before: quick, after: dead, wakes: 1, wanted: true, below: slow, over: 300 * time.Millisecond},
+		{name: "the observatory does not start", blind: true, before: quick, after: quick, wakes: 1, wanted: true, below: slow, over: 200 * time.Millisecond},
 		{name: "a silent balancer finds a server", blind: true, found: true, before: dead, after: quick, wakes: 1, wanted: true, below: slow, over: 500 * time.Millisecond},
-		{name: "nothing to find", blind: true, before: dead, after: dead, wakes: 1, over: 400 * time.Millisecond},
+		{name: "the observatory does not start, and the fallback is dead", blind: true, before: dead, after: dead, wakes: 1, over: 900 * time.Millisecond},
+		{name: "nothing to find", blind: true, found: true, before: dead, after: dead, wakes: 1, over: 900 * time.Millisecond},
 		{name: "no balancer", before: dead, over: 900 * time.Millisecond},
 	} {
 		delay.Store(int64(test.before))
-		asleep := &observers{blind: map[string]bool{"exit": test.blind}, found: test.found, wake: func() { delay.Store(int64(test.after)) }}
+		asleep := &observers{blind: map[string]bool{"exit": test.blind}, found: test.found, looks: looks, wake: func() { delay.Store(int64(test.after)) }}
 		result := BatchURLTest(t.Context(), box, []string{"exit"}, "http://a.fenosa-test.com/", 1, timeout, asleep)[0]
 		if took := result.Finished.Sub(result.Started); (result.Error == nil) != test.wanted || asleep.wakes.Load() != test.wakes || took > test.over {
 			t.Errorf("%s: %v, woken %d times, over after %v", test.name, result.Error, asleep.wakes.Load(), took)

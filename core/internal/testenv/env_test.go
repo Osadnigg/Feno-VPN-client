@@ -218,17 +218,21 @@ func TestWake(t *testing.T) {
 			t.Errorf("%s is blind: %v", tag, !blind)
 		}
 	}
-	if env.Wake(t.Context(), "plain") || env.Wake(t.Context(), "other") || asked.Load() != 0 {
-		t.Error("something else is awake: ", asked.Load())
+	for _, tag := range []string{"plain", "other"} {
+		if _, awake := env.Wake(t.Context(), tag); awake || asked.Load() != 0 {
+			t.Error("something else is awake: ", asked.Load())
+		}
 	}
-	// Several servers may lead through one config. It wakes once, and all of them wait for it.
+	// Several servers may lead through one config. It wakes once, and all of them hear the same.
 	begin := time.Now()
 	var wait sync.WaitGroup
 	for _, tag := range []string{"good", "good", "good", "bad"} {
 		wait.Go(func() {
-			if !env.Wake(t.Context(), tag) || time.Since(begin) < time.Second {
-				t.Errorf("%s has not looked around", tag)
+			known, awake := env.Wake(t.Context(), tag)
+			if !awake || known.Sub(begin) < time.Second {
+				t.Errorf("%s does not look around", tag)
 			}
+			time.Sleep(time.Until(known))
 		})
 	}
 	wait.Wait()
@@ -238,7 +242,7 @@ func TestWake(t *testing.T) {
 	if !answers(good) || !answers(bad) || !answers(plain) {
 		t.Error("an instance is gone")
 	}
-	if begin := time.Now(); !env.Wake(t.Context(), "good") || time.Since(begin) > 500*time.Millisecond {
+	if known, awake := env.Wake(t.Context(), "good"); !awake || time.Until(known) > 0 {
 		t.Error("woken twice")
 	}
 }

@@ -45,8 +45,8 @@ type URLTestResult struct {
 // slower than the server that a connection gets, or dead.
 type Observers interface {
 	Blind(tag string) bool
-	// Wake returns after the observatory has looked around, and tells whether it is worth asking the exit again.
-	Wake(ctx context.Context, tag string) bool
+	// Wake starts the observatory and tells from when on the balancer knows its servers. If it is not ok, the balancer still chooses blindly.
+	Wake(ctx context.Context, tag string) (known time.Time, ok bool)
 }
 
 // BatchURLTest measures how long each exit takes to answer a request for url. It asks several times and takes the best one: the first request
@@ -105,70 +105,79 @@ func (t urlTest) run(ctx context.Context, exit *exit) *URLTestResult {
 	return result
 }
 
-// ask divides the time of an exit behind a sleeping observatory: a good blind choice answers within the first third. After that the observatory
-// is woken, and the rest is for the server that it has found, because a connection leads there too. So a silent balancer takes hardly longer than
-// any other silent server.
+// ask wakes the observatory of a balancer first, and gives it the time that it needs on top.
 func (t urlTest) ask(ctx context.Context, exit *exit) (time.Duration, error) {
-	if t.observers == nil || !t.observers.Blind(exit.tag) {
-		return t.measure(ctx, exit, t.timeout)
+	if t.observers != nil && t.observers.Blind(exit.tag) {
+		if known, awake := t.observers.Wake(ctx, exit.tag); awake {
+			return t.measureAwake(ctx, exit, known)
+		}
 	}
-	blindly := t.timeout / 3
-	took, err := t.measure(ctx, exit, blindly)
-	if ctx.Err() != nil || !t.observers.Wake(ctx, exit.tag) {
-		return took, err
-	}
-	if found, foundErr := t.measureAwake(ctx, exit, t.timeout-blindly); foundErr == nil || err != nil {
-		return found, foundErr
-	}
-	return took, nil
+	return t.measure(ctx, exit, t.timeout)
 }
 
-// measureAwake asks again while there is time, and takes the first answer. Over a slow line an observatory with dozens of servers knows none of
-// them yet when it counts as awake. Until then its balancer has only the fallback, which may refuse at once or keep a request waiting for ever,
-// and only a new connection gets the server that has been found in the meantime.
-func (t urlTest) measureAwake(ctx context.Context, exit *exit, timeout time.Duration) (time.Duration, error) {
+// measureAwake measures a balancer that knows its servers only from a moment on. Until then it has its fallback, and the very first request goes
+// there. When that one is answered, the balancer is asked once more after the moment, because a connection leads to what it has found by then.
+// Otherwise it is asked again and again, and the first answer counts: only a new connection gets a server that has been found in the meantime,
+// and a dead fallback may refuse at once or keep a request waiting for ever.
+func (t urlTest) measureAwake(ctx context.Context, exit *exit, known time.Time) (time.Duration, error) {
 	type answer struct {
-		took time.Duration
-		err  error
+		blind bool
+		took  time.Duration
+		err   error
 	}
 	ctx, cancel := context.WithCancel(ctx)
-	end := time.Now().Add(timeout)
-	answers, asked := make(chan answer), 0
-	ask := func() {
-		asked++
+	end := known.Add(t.timeout * 2 / 3)
+	answers, waiting := make(chan answer), 0
+	ask := func(blind bool) {
+		waiting++
 		go func() {
 			took, err := t.measure(ctx, exit, time.Until(end))
-			answers <- answer{took, err}
+			answers <- answer{blind, took, err}
 		}()
 	}
 	defer func() { // nobody may use the exit after this
 		cancel()
-		for ; asked > 0; asked-- {
+		for ; waiting > 0; waiting-- {
 			<-answers
 		}
 	}()
 	again := time.NewTicker(askAgainAfter)
 	defer again.Stop()
+	moment := time.NewTimer(time.Until(known))
+	defer moment.Stop()
+
+	var fallback time.Duration // what the first request took, if it was answered
 	var problem error
-	for ask(); ; {
+	giveUp := func() (time.Duration, error) {
+		if fallback > 0 {
+			return fallback, nil
+		}
+		return 0, problem
+	}
+	for ask(true); ; {
 		select {
 		case got := <-answers:
-			asked--
-			if got.err == nil {
+			waiting--
+			switch {
+			case got.err != nil:
+				if problem == nil {
+					problem = got.err
+				}
+			case got.blind && time.Now().Before(known):
+				fallback = max(got.took, 1)
+			default:
 				return got.took, nil
 			}
-			if problem == nil {
-				problem = got.err
-			}
-			if asked == 0 && (ctx.Err() != nil || time.Until(end) < askAgainAfter) {
-				return 0, problem
-			}
+		case <-moment.C:
+			ask(false)
+			again.Reset(askAgainAfter)
 		case <-again.C:
-			if ctx.Err() == nil && time.Until(end) > shortWait {
-				ask()
-			} else if asked == 0 {
-				return 0, problem
+			if (fallback == 0 || !time.Now().Before(known)) && time.Until(end) > shortWait {
+				ask(false)
 			}
+		}
+		if waiting == 0 && (ctx.Err() != nil || time.Until(end) <= shortWait) {
+			return giveUp()
 		}
 	}
 }

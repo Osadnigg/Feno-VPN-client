@@ -457,7 +457,7 @@ func TestLatencyOfTheBestServer(t *testing.T) {
 			t.Errorf("%s: not the best server: %v", servers[i].Name, ms)
 		}
 	}
-	if took > 5*time.Second {
+	if took > 4500*time.Millisecond {
 		t.Errorf("a balancer holds up the check: %v", took)
 	}
 }
@@ -560,13 +560,14 @@ func TestLatencyAsksTheSilentAgain(t *testing.T) {
 	for wait := 0; wait < 100 && !strings.Contains(engine.Log(), "dead"); wait++ {
 		time.Sleep(100 * time.Millisecond)
 	}
-	if words := engine.Log(); !strings.Contains(words, "«dead» не отвечает: его адрес недоступен в этой сети") || strings.Contains(words, "crowded") {
+	if words := engine.Log(); !strings.Contains(words, "«dead» не отвечает: его адрес недоступен в этой сети") || strings.Contains(words, "crowded") ||
+		!strings.Contains(words, "Проверка задержки: ответили 2 из 3, ") {
 		t.Errorf("the log: %s", words)
 	}
 
 	// Without any answer it is the network. With many silent servers it is not the crowd. Neither is worth a further wait.
 	isOver.Store(false)
-	for _, silent := range []int{3, testsAtOnce + 5} {
+	for _, silent := range []int{3, fewSilent + 5} {
 		var many []*Server
 		for range silent {
 			many = append(many, at(door, "closed"))

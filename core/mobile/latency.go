@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strconv"
 	"sync"
@@ -40,9 +41,9 @@ func (t *ServerTest) LogTo(e *Engine) { t.note = e.note }
 func (t *ServerTest) Cancel() { t.cancel() }
 
 const (
-	testsAtOnce  = 20
 	groupSize    = 12 // servers that share one box
 	groupsAtOnce = 3  // a silent server holds up its own group alone; each instance of Xray takes memory
+	fewSilent    = 20 // so many get a second try at most
 
 	lookups = "UseIP" // how Xray asks the box for the addresses of a server: for all of them, and the box says which come first
 )
@@ -61,13 +62,17 @@ func (t *ServerTest) Latency(platform Platform, servers string, address string, 
 		return err
 	}
 	r := &latencyRound{ServerTest: t, platform: platform, address: address, timeout: time.Duration(timeoutMs) * time.Millisecond, mozilla: mozilla,
-		listener: listener, slots: make(chan struct{}, testsAtOnce)}
+		listener: listener}
 	entries := make([]*entry, len(all))
 	for i, server := range all {
 		entries[i] = &entry{place: int32(i), server: server}
 	}
+	begin := time.Now()
 	r.run(entries)
 	r.run(r.beginSecondTry())
+	if t.note != nil && t.ctx.Err() == nil {
+		t.note(fmt.Sprintf("Проверка задержки: ответили %d из %d, %.1f с", r.answered, len(all), time.Since(begin).Seconds()))
+	}
 	return t.ctx.Err()
 }
 
@@ -85,10 +90,9 @@ type latencyRound struct {
 	timeout  time.Duration
 	mozilla  bool
 	listener TestListener
-	slots    chan struct{}
 
 	mu       sync.Mutex
-	answered bool     // at least one server has
+	answered int
 	isLast   bool     // the silent get no further try
 	silent   []*entry // wait for the second try
 }
@@ -119,7 +123,7 @@ func (r *latencyRound) keep(e *entry, err error) bool {
 	}
 	e.err = err
 	r.silent = append(r.silent, e)
-	if len(r.silent) > testsAtOnce {
+	if len(r.silent) > fewSilent {
 		r.isLast = true
 		r.giveUp()
 	}
@@ -139,7 +143,7 @@ func (r *latencyRound) beginSecondTry() []*entry {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.isLast = true
-	if !r.answered {
+	if r.answered == 0 {
 		r.giveUp() // it is the network, not the servers
 	}
 	silent := r.silent
@@ -172,9 +176,7 @@ func (r *latencyRound) group(entries []*entry) {
 	}
 	var wait sync.WaitGroup
 	for i, e := range entries {
-		r.slots <- struct{}{}
 		wait.Go(func() {
-			defer func() { <-r.slots }()
 			if !bench.usable[i] {
 				r.report(e, 0, errors.New("настройки сервера не подходят"))
 				return
@@ -192,7 +194,7 @@ func (r *latencyRound) group(entries []*entry) {
 			}
 			if err == nil {
 				r.mu.Lock()
-				r.answered = true
+				r.answered++
 				r.mu.Unlock()
 			}
 			r.report(e, ms, err)
@@ -216,7 +218,9 @@ func (b *bench) Blind(tag string) bool {
 	return asleep
 }
 
-func (b *bench) Wake(ctx context.Context, tag string) bool { return b.xray.Wake(ctx, b.asleep[tag]) }
+func (b *bench) Wake(ctx context.Context, tag string) (time.Time, bool) {
+	return b.xray.Wake(ctx, b.asleep[tag])
+}
 
 func (b *bench) close() {
 	b.xray.Close()

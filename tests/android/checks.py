@@ -740,9 +740,9 @@ class Checks:
             "burstObservatory": {"subjectSelector": ["proxy-"], "pingConfig": {
                 "destination": "https://www.gstatic.com/generate_204", "interval": "1m", "timeout": "5s", "sampling": 1}}}
         dead = called(vision, "").split("#")[0].replace(":9008?", ":9?")
-        self.provider.links = [f"{dead}#Авто 1", f"{dead}#Авто 2"] + plain
-        self.provider.configs = [chooser("Авто 1", [way(plain[i], f"proxy-{i}") for i in range(17)]),
-                                 chooser("Авто 2", [way(plain[i], f"proxy-{i}") for i in range(11, 34)])] + [
+        autos = {f"Авто {n + 1}": [way(plain[i], f"proxy-{i - n}") for i in range(n, n + 17 + n)] for n in range(8)}
+        self.provider.links = [f"{dead}#{name}" for name in autos] + plain
+        self.provider.configs = [chooser(name, ways) for name, ways in autos.items()] + [
             {"remarks": urllib.parse.urlsplit(link).fragment, "outbounds": [way(link), direct]} for link in plain]
         try:
             p.open()

@@ -29,7 +29,7 @@ type Probes struct {
 	asleep    []bool           // the config has an observatory, and it does nothing until Wake
 
 	waking []sync.Mutex // one per config
-	awake  []bool
+	awake  []time.Time  // when its observatory has looked around; zero while it sleeps
 	slots  chan struct{}
 }
 
@@ -39,7 +39,7 @@ func StartProbes(configs []string, prepare func(*core.Instance) error, quiet boo
 	count := len(configs)
 	probes = &Probes{
 		configs: configs, prepare: prepare, instances: make([]*core.Instance, count), asleep: make([]bool, count),
-		waking: make([]sync.Mutex, count), awake: make([]bool, count), slots: make(chan struct{}, wakesAtOnce),
+		waking: make([]sync.Mutex, count), awake: make([]time.Time, count), slots: make(chan struct{}, wakesAtOnce),
 	}
 	errs = make([]error, count)
 	startAll(count, func(i int) bool {
@@ -74,35 +74,39 @@ func (p *Probes) Asleep() iter.Seq2[int, string] {
 	}
 }
 
-// Wake puts an instance with a working observatory in the place of the one with a sleeping one, gives it time to ask around and tells whether it
-// runs. Several tests may ask for it at the same time: the first one wakes it, and the others wait. What it has found shows only in where its
-// balancer leads: Xray writes its list without a lock for readers.
-func (p *Probes) Wake(ctx context.Context, i int) bool {
+// Wake puts an instance with a working observatory in the place of the one with a sleeping one, and tells when that one will have asked around.
+// Several tests may ask for it at the same time: the first one wakes it, and the others wait. What it has found shows only in where its balancer
+// leads: Xray writes its list without a lock for readers. If it does not start, the sleeping one is back.
+func (p *Probes) Wake(ctx context.Context, i int) (known time.Time, ok bool) {
 	p.waking[i].Lock()
 	defer p.waking[i].Unlock()
-	if p.awake[i] {
-		return p.instances[i] != nil
+	if !p.awake[i].IsZero() {
+		return p.awake[i], true
 	}
 	select {
 	case <-ctx.Done():
-		return false
+		return time.Time{}, false
 	case p.slots <- struct{}{}:
-		defer func() { <-p.slots }()
 	}
-	p.awake[i] = true
+	free := func() { <-p.slots }
+	if p.instances[i] == nil {
+		free()
+		return time.Time{}, false
+	}
 	_ = p.instances[i].Close() // it has the ports
-	p.instances[i] = nil
 	instance, err := StartProbe(p.configs[i], p.prepare)
 	if err != nil {
-		return false
+		p.instances[i] = nil
+		if quiet, err := parse(p.configs[i]); err == nil && sendToSleep(quiet) {
+			p.instances[i], _ = startProbe(quiet, p.prepare)
+		}
+		free()
+		return time.Time{}, false
 	}
 	p.instances[i] = instance
-	select {
-	case <-ctx.Done():
-		return false
-	case <-time.After(observationTime):
-		return true
-	}
+	p.awake[i] = time.Now().Add(observationTime)
+	time.AfterFunc(observationTime, free)
+	return p.awake[i], true
 }
 
 // sendToSleep leaves the observatories of a config without anything to observe. They have to stay, or its balancers would not start.

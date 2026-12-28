@@ -8,7 +8,7 @@ import (
 	"context"
 	"net/netip"
 	"sync"
-	"sync/atomic"
+	"time"
 
 	"FenOsaCore/internal/probe"
 	"FenOsaCore/internal/xray"
@@ -100,19 +100,24 @@ func Prepare[B probe.Box](request Request, egress func() (string, uint32),
 // Blind tells whether an observatory behind the tag sleeps. Its balancer takes the fallback then, and that alone may be dead.
 func (e *Env[B]) Blind(tag string) bool { return len(e.sleepers(tag)) > 0 }
 
-// Wake wakes the observatories behind the tag. Afterwards their balancers know which of their servers work.
-func (e *Env[B]) Wake(ctx context.Context, tag string) bool {
-	var found atomic.Bool
+// Wake wakes the observatories behind the tag, and tells when their balancers will know which of their servers work.
+func (e *Env[B]) Wake(ctx context.Context, tag string) (known time.Time, ok bool) {
+	var mu sync.Mutex
 	var wait sync.WaitGroup
 	for _, n := range e.sleepers(tag) {
 		wait.Go(func() {
-			if e.xray.complete.Wake(ctx, n) {
-				found.Store(true)
+			if at, woke := e.xray.complete.Wake(ctx, n); woke {
+				mu.Lock()
+				defer mu.Unlock()
+				ok = true
+				if at.After(known) {
+					known = at
+				}
 			}
 		})
 	}
 	wait.Wait()
-	return found.Load()
+	return known, ok
 }
 
 // sleepers are the places of the complete configs behind the tag that have started with a sleeping observatory.
