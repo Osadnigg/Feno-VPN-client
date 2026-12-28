@@ -3,50 +3,11 @@
 
 #include "include/database/entities/RouteProfile.h"
 #include "include/routing/PersonalRules.h"
+#include "include/routing/Sites.h"
 
 #include <algorithm>
-#include <QHostAddress>
-#include <QRegularExpression>
-#include <QSet>
-#include <QUrl>
 
 namespace FenosaRouting {
-    struct Entry {
-        QString attr;
-        QString value;
-        bool enabled = true;
-
-        QString key() const { return attr + ':' + value; }
-    };
-
-    // An IP with a bad prefix must never turn into a single-host rule via URL parsing.
-    inline Entry site(const QString &input, bool exact) {
-        const auto text = input.trimmed();
-        if (text.isEmpty() || text.contains(QRegularExpression("\\s"))) return {};
-        if (Validation::Ip(text).isEmpty()) return {"ip_cidr", QHostAddress(text).toString()};
-        if (!text.contains("://") && text.contains('/') && Validation::Ip(text.section('/', 0, 0)).isEmpty()) {
-            if (!Validation::Cidr(text).isEmpty()) return {};
-            const auto [address, bits] = QHostAddress::parseSubnet(text);
-            if (bits < 0 || bits == 0) return {}; // All traffic has its own mode.
-            return {"ip_cidr", address.toString() + '/' + QString::number(bits)};
-        }
-
-        const QUrl url(text.contains("://") ? text : "https://" + text, QUrl::StrictMode);
-        if (!url.isValid() || (url.scheme() != "https" && url.scheme() != "http") ||
-            !url.userInfo().isEmpty() || url.host().isEmpty()) return {};
-        QString host = url.host();
-        if (host.endsWith('.')) host.chop(1);
-        if (Validation::Ip(host).isEmpty()) return {"ip_cidr", QHostAddress(host).toString()};
-        const auto ace = QString::fromLatin1(QUrl::toAce(host)).toLower();
-        static const QRegularExpression label("^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$");
-        static const QRegularExpression onlyNumbers("^[0-9.]+$");
-        if (!ace.contains('.') || ace.size() > 253 || onlyNumbers.match(ace).hasMatch()) return {};
-        for (const auto &part : ace.split('.')) {
-            if (!label.match(part).hasMatch()) return {};
-        }
-        return {exact ? "domain" : "domain_suffix", ace};
-    }
-
     inline QString ruleName(const Entry &entry, bool direct) { return ruleName(entry.attr, entry.enabled, direct); }
 
     inline QList<Entry> entries(const Configs::RouteProfile &profile, bool apps, bool direct = false) {

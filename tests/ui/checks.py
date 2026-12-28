@@ -660,7 +660,7 @@ def quit_dialog(t):
 def open_sites(app, direction):
     app.click(cls="Fenosa::NavButton", text=direction)
     app.key("Right", cls="Fenosa::Segments", a11y="Тип правила")
-    app.wait(cls="QPlainTextEdit", a11y="Адреса сайтов, по одному на строку")
+    app.wait(cls="QPlainTextEdit", a11y="Адреса сайтов")
 
 
 @check
@@ -668,7 +668,7 @@ def quit_page(t):
     """5. Ctrl+Q on another page, with the caret in a field."""
     def open_page(app):
         open_sites(app, "Через VPN")
-        app.click(cls="QPlainTextEdit", a11y="Адреса сайтов, по одному на строку")
+        app.click(cls="QPlainTextEdit", a11y="Адреса сайтов")
     quit_case(t, False, open_page, "the page of sites")
 
 
@@ -1129,7 +1129,7 @@ def list_default(t):
     app.wait(30, cls="QListWidget", a11y="Приложения, которые идут через сервер")
     app.wait(cls="QLabel", has="Только выбранные приложения")
     open_sites(app, "Через VPN")
-    app.type("one.test\ntwo.test", a11y="Адреса сайтов, по одному на строку")
+    app.type("one.test\ntwo.test", a11y="Адреса сайтов")
     app.click(cls="QPushButton", text="Добавить")
     app.wait(cls="QListWidget", a11y="Сайты, которые идут через сервер")
     sites = dict(cls="QListWidget", a11y="Сайты, которые идут через сервер")
@@ -1224,6 +1224,32 @@ def program_picker(t):
 
 
 @check
+def any_address(t):
+    """Sites are understood in any form; what is no address stays in the field, and the rest is added."""
+    port = t.fx.server()
+    app = t.start(t.data(sub_auto_update="-5"))
+    t.subscribe(app, "json", "Локальная", [whole(port, "Сервер", direct=["direct.test"])])
+    open_sites(app, "Через VPN")
+    field = dict(cls="QPlainTextEdit", a11y="Адреса сайтов")
+    app.type("https://www.one.test/page?a=1, «two.test»;three.test\nhttps://four.test привет", a11y="Адреса сайтов")
+    app.click(cls="QPushButton", text="Добавить")
+    app.wait(cls="QListWidget", a11y="Сайты, которые идут через сервер")
+    app.wait(cls="QLabel", has="Остальное добавлено, а «привет» не похоже на адрес сайта")
+    t.expect(app.wait(**field)["text"] == "привет", "only the word that is no address is left in the field")
+    shot(app, "any-address")
+    app.click(cls="Fenosa::NavButton", text="Подключение")
+    rules = json.dumps(shown_config(app, 0)["route"])
+    open_sites(app, "Через VPN")
+    for site in ("one", "two", "three", "four"):
+        t.expect(f'"{site}.test"' in rules, site + " is in the rules")
+    t.expect("www.one.test" not in rules, "a link with www means the whole site")
+    app.type("five.test", a11y="Адреса сайтов")
+    app.click(cls="QPushButton", text="Добавить")
+    app.wait(cls="QLabel", has="Сохранено")
+    t.expect(app.wait(**field)["text"] == "", "the field is empty again")
+
+
+@check
 def route_lists(t):
     """Both destinations retain separate sites and apps across an update and restart."""
     a, b = t.fx.server(), t.fx.server()
@@ -1252,7 +1278,7 @@ def route_lists(t):
             top = app.wait(cls="QListWidget", a11y=apps)["geometry"][1]
             t.expect(0 <= top - (selector[1] + selector[3]) <= 12, f"{direction}: compact list spacing")
         open_sites(app, direction)
-        app.type("own-" + tag + ".test\nshared.test", a11y="Адреса сайтов, по одному на строку")
+        app.type("own-" + tag + ".test\nshared.test", a11y="Адреса сайтов")
         app.click(cls="QPushButton", text="Добавить")
         app.wait(cls="QListWidget", a11y=sites)
         shot(app, "sites-" + tag)
@@ -1320,12 +1346,12 @@ def bypass_first(t):
         t.expect(got == want, f"{what}: {got}")
 
     open_sites(app, "Без VPN")
-    app.type("site.test\nboth.test", a11y="Адреса сайтов, по одному на строку")
+    app.type("site.test\nboth.test", a11y="Адреса сайтов")
     app.click(cls="QPushButton", text="Добавить")
     app.wait(cls="QListWidget", a11y="Сайты без VPN")
     settles({"site.test": False, "both.test": False, "messenger.test": True, "other.test": True}, "sites of the list go directly")
     open_sites(app, "Через VPN")
-    app.type("both.test", a11y="Адреса сайтов, по одному на строку")
+    app.type("both.test", a11y="Адреса сайтов")
     app.click(cls="QPushButton", text="Добавить")
     app.wait(cls="QListWidget", a11y="Сайты, которые идут через сервер")
     time.sleep(4)
@@ -1355,7 +1381,7 @@ def with_provider(t):
     for direction, sites, title in (("Без VPN", "bypassed.test\nallowed.test\nown-direct.test", "Сайты без VPN"),
                                     ("Через VPN", "own-vpn.test\nwanted.test", "Сайты, которые идут через сервер")):
         open_sites(app, direction)
-        app.type(sites, a11y="Адреса сайтов, по одному на строку")
+        app.type(sites, a11y="Адреса сайтов")
         app.click(cls="QPushButton", text="Добавить")
         app.wait(cls="QListWidget", a11y=title)
     app.click(cls="Fenosa::NavButton", text="Через VPN")
@@ -1623,7 +1649,7 @@ def routes(t):
         app.wait(cls="Fenosa::Hero", has="Отключено")
 
     open_sites(app, "Через VPN")
-    app.type("own.test", a11y="Адреса сайтов, по одному на строку")
+    app.type("own.test", a11y="Адреса сайтов")
     app.click(cls="QPushButton", text="Добавить")
     sites = dict(cls="QListWidget", a11y="Сайты, которые идут через сервер")
     app.until(lambda: app.rows(**sites)["count"] == 1, what="the own site is listed")

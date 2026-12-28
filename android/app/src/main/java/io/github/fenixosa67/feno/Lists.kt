@@ -196,7 +196,7 @@ class ListsPage(activity: MainActivity, private val isDirect: Boolean) : Page(ac
     }.show()
 
     private fun addSites() = Sheet(activity, "Добавить сайты").apply {
-        val field = kit.input("example.com\nМожно вставить сразу много, по одному на строку. Подойдут ссылки и IP-адреса.", "Адреса сайтов, по одному на строку", 4)
+        val field = kit.input("example.com\nМожно вставить сразу много и в любом виде: ссылки, домены, IP-адреса.", "Адреса сайтов", 4)
         val exact = Toggle(kit, false) {}
         exact.contentDescription = "Без поддоменов"
         val problem = kit.text("", 14, c.bad)
@@ -206,24 +206,18 @@ class ListsPage(activity: MainActivity, private val isDirect: Boolean) : Page(ac
         content.addView(kit.row(words.at(0, WRAP, 1f, end = 12), exact).at(top = 12))
         finish(problem.at(top = 10))
         answers("Добавить") {
-            val lines = field.text.toString().split('\n', ',', ' ').map { it.trim() }.filter { it.isNotEmpty() }
-            val found = ArrayList<String>()
-            for (line in lines) {
-                val site = runCatching { Mobile.readSite(line, exact.isChecked) }.getOrNull()
-                if (site == null) {
-                    problem.text = "«$line» не похоже на адрес сайта. Подойдёт example.com, ссылка или IP-адрес."
-                    problem.visibility = View.VISIBLE
-                    return@answers
-                }
-                found += site
+            val read = JSONObject(Mobile.readSites(field.text.toString(), exact.isChecked))
+            val found = read.strings("sites")
+            val bad = read.strings("bad")
+            if (found.isNotEmpty()) addEntries(lists.sites, found)
+            if (found.isNotEmpty() && bad.isEmpty()) return@answers dismiss()
+            if (found.isNotEmpty()) field.setText(bad.joinToString("\n")) // what is left to correct
+            problem.text = when {
+                bad.isEmpty() -> "Сначала впишите, что добавить."
+                found.isEmpty() -> "«${bad[0]}» не похоже на адрес сайта. Подойдёт example.com, ссылка или IP-адрес."
+                else -> "Остальное добавлено, а «${bad[0]}» не похоже на адрес сайта."
             }
-            if (found.isEmpty()) {
-                problem.text = "Сначала впишите, что добавить."
-                problem.visibility = View.VISIBLE
-                return@answers
-            }
-            dismiss()
-            addEntries(lists.sites, found)
+            problem.visibility = View.VISIBLE
         }
         show()
         field.showKeyboard()

@@ -1,4 +1,5 @@
 // FenOsa · 2026-12-23 · GPL-3.0
+#include "include/routing/Sites.h"
 #include "include/validation/Validation.h"
 
 #include <QTest>
@@ -212,6 +213,35 @@ private slots:
                            u"\\p{Grek}"_s, u"[[:foo:]]"_s, u"\\x{110000}"_s, u"(?P<a-b>c)"_s, u"(?--i)"_s, u"[\\b]"_s}, u"does not support"_s);
         refuses(&GoRegex, {u"a{1001}"_s, u"(a{10}){101}"_s, u"(x{500,}){3}"_s, u"(a|b{600}){2}"_s}, u"at most 1000 repetitions"_s);
         refuses(&GoRegex, {u"*"_s, u"(*)"_s, u"a|*"_s, u"(?i)*"_s, u"a{5,3}"_s, u"("_s, u")"_s, u"["_s, u"[]"_s, u"[z-a]"_s, u"\\"_s, u"\\Q)\\E)"_s, u"(?i"_s});
+    }
+
+    // The same texts as in core/mobile/read_test.go.
+    void pastedSites() {
+        const QList<QStringList> cases = {
+            {u"https://chatgpt.com"_s, u"chatgpt.com"_s, {}},
+            {u"HTTPS://ChatGPT.com/c/1#top //x.com https:/t.me chat.example.com:8080 openai.com?x"_s, u"chatgpt.com x.com t.me chat.example.com openai.com"_s, {}},
+            {u"chatgpt.com, openai.com;claude.ai  x.com"_s, u"chatgpt.com openai.com claude.ai x.com"_s, {}},
+            {u"https://www.chatgpt.com/ chatgpt.com"_s, u"chatgpt.com"_s, {}},
+            {u"www.ru www.gov.uk пример.рф"_s, u"www.ru www.gov.uk xn--e1afmkfd.xn--p1ai"_s, {}},
+            {u"1. «chatgpt.com»\n2) \"openai.com\".\r\n• <https://x.com/a>\n- *.t.me"_s, u"chatgpt.com openai.com x.com t.me"_s, {}},
+            {u"https://maps.example.com/@55.7,37.6,index.html"_s, u"maps.example.com"_s, {}},
+            {u"https://a.example.com/x,https://b.example.com/%zz"_s, u"a.example.com b.example.com"_s, {}},
+            {u"https://a.example.com/x,b.example.com"_s, u"a.example.com b.example.com"_s, {}},
+            {u"\uFEFFchatgpt.com\u200B\u00A0[openai.com]"_s, u"chatgpt.com openai.com"_s, {}},
+            {u"1.2.3.4,10.1.2.3/8 [2001:db8::1] 2001:db8::"_s, u"1.2.3.4 10.0.0.0/8 2001:db8::1 2001:db8::"_s, {}},
+            {u"chatgpt.com привет me@example.com 1.2.3.4/99 0.0.0.0/0 ftp://x.com localhost"_s, u"chatgpt.com"_s,
+             u"привет me@example.com 1.2.3.4/99 0.0.0.0/0 ftp://x.com localhost"_s},
+            {u"[ChatGPT](https://chatgpt.com/), [x.com](x.com)"_s, u"chatgpt.com x.com"_s, {}},
+            {u"  , ; - \n"_s, {}, {}},
+        };
+        for (const auto &one : cases) {
+            const auto read = FenosaRouting::sites(one.at(0), false);
+            QStringList values;
+            for (const auto &entry : read.sites) values << entry.value;
+            QCOMPARE(values.join(' '), one.at(1));
+            QCOMPARE(read.bad.join(' '), one.at(2));
+        }
+        QCOMPARE(FenosaRouting::site(u"https://www.example.com/"_s, true).key(), u"domain:www.example.com"_s);
     }
 };
 

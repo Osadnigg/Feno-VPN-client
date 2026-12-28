@@ -8,8 +8,11 @@ import (
 	"errors"
 	"net/netip"
 	"net/url"
+	"regexp"
+	"slices"
 	"strings"
 	"sync"
+	"unicode"
 
 	"golang.org/x/net/idna"
 )
@@ -281,8 +284,78 @@ func entriesOf(value json.RawMessage, words bool) []string {
 
 // ---- what the user types
 
-// site turns what the user typed into an entry of a list: "domain:…", "domain_suffix:…" or "ip_cidr:…". An address with
-// a bad prefix must never become a rule for one host.
+// pasted is what a text says: the entries for a list, and the words that are no address.
+type pasted struct {
+	Sites []string `json:"sites"`
+	Bad   []string `json:"bad"`
+}
+
+var (
+	invisible = strings.NewReplacer("\u200b", "", "\u200c", "", "\u200d", "", "\u2060", "", "\ufeff", "", "\u00ad", "")
+	numbering = regexp.MustCompile(`^\d{1,3}[.)]$`)
+	fileName  = regexp.MustCompile(`(?i)\.(?:html?|php|aspx?|jsp|jpe?g|png|gif|webp|svg|js|css|json|xml|pdf|txt)$`)
+	namedLink = regexp.MustCompile(`\[[^\[\]]*\]\(([^()\s]+)\)`) // [name](link), as chats copy it
+	webScheme = regexp.MustCompile(`^(?i:(?:https?|wss?):/*|//)(.+)$`)
+)
+
+// sites takes addresses in any form: links, several on a line, with quotes, commas and the marks of a list around them. Sites.h does
+// the same on the computer.
+func sites(text string, exact bool) pasted {
+	found := pasted{Sites: []string{}, Bad: []string{}}
+	for _, word := range strings.Fields(namedLink.ReplaceAllString(invisible.Replace(text), " $1 ")) {
+		if numbering.MatchString(word) {
+			continue
+		}
+		inPath := false // a comma can also stand inside of a link
+		for _, piece := range strings.FieldsFunc(word, func(r rune) bool { return r == ',' || r == ';' }) {
+			piece = tidy(piece)
+			if !strings.ContainsFunc(piece, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }) {
+				continue
+			}
+			entry, err := site(piece, exact)
+			if inPath && !webScheme.MatchString(piece) && (err != nil || fileName.MatchString(piece)) {
+				continue
+			}
+			if err != nil {
+				found.Bad = append(found.Bad, piece)
+				continue
+			}
+			if !slices.Contains(found.Sites, entry) {
+				found.Sites = append(found.Sites, entry)
+			}
+			_, path, _ := strings.Cut(webScheme.ReplaceAllString(piece, "$1"), "/")
+			inPath = path != "" && !strings.HasPrefix(entry, "ip_cidr:")
+		}
+	}
+	return found
+}
+
+// tidy takes off what stands around an address in a text.
+func tidy(piece string) string {
+	const quotes = "\"'`«»“”„‘’<>(){}"
+	piece = strings.TrimLeft(piece, quotes+"•·*–—-.")
+	piece = strings.TrimRight(piece, quotes+".!?")
+	if strings.Count(piece, ":") == 1 { // more of them are an IPv6 address
+		piece = strings.TrimSuffix(piece, ":")
+	}
+	if strings.HasPrefix(piece, "[") && strings.HasSuffix(piece, "]") && !strings.Contains(piece, ":") {
+		piece = piece[1 : len(piece)-1]
+	}
+	return piece
+}
+
+// withoutWWW: whoever pastes a link means the whole site. What is left must not be a zone such as co.uk.
+func withoutWWW(host string) string {
+	rest, isWWW := strings.CutPrefix(host, "www.")
+	first, zone, _ := strings.Cut(rest, ".")
+	if !isWWW || zone == "" || len(zone) == 2 && slices.Contains([]string{"ac", "co", "com", "edu", "gob", "gov", "net", "org"}, first) {
+		return host
+	}
+	return rest
+}
+
+// site turns one address into an entry of a list: "domain:…", "domain_suffix:…" or "ip_cidr:…". An address with a bad prefix must
+// never become a rule for one host.
 func site(text string, exact bool) (string, error) {
 	bad := errors.New("Это не похоже на адрес сайта. Подойдёт example.com, ссылка или IP-адрес.")
 	text = strings.TrimSpace(text)
@@ -301,11 +374,16 @@ func site(text string, exact bool) (string, error) {
 			return "ip_cidr:" + prefix.Masked().String(), nil
 		}
 	}
-	if !strings.Contains(text, "://") {
-		text = "https://" + text
+	if rest := webScheme.FindStringSubmatch(text); rest != nil {
+		text = rest[1]
+	} else if strings.Contains(text, "://") {
+		return "", bad
 	}
-	address, err := url.Parse(text)
-	if err != nil || (address.Scheme != "http" && address.Scheme != "https") || address.User != nil || address.Hostname() == "" {
+	if end := strings.IndexAny(text, "/?#\\"); end >= 0 { // the rest of a link may be anything
+		text = text[:end]
+	}
+	address, err := url.Parse("https://" + text)
+	if err != nil || address.User != nil || address.Hostname() == "" {
 		return "", bad
 	}
 	host := strings.TrimSuffix(address.Hostname(), ".")
@@ -325,7 +403,7 @@ func site(text string, exact bool) (string, error) {
 	if exact {
 		return "domain:" + host, nil
 	}
-	return "domain_suffix:" + host, nil
+	return "domain_suffix:" + withoutWWW(host), nil
 }
 
 // ownRule collects the entries of one list of the user.

@@ -1047,14 +1047,14 @@ class Checks:
         p.tap(re.compile("^Добавить: 1"))
         p.wait(re.compile("^включено "))
 
-    def add_site(self, page, site):
+    def add_site(self, page, site, typed=""):
         p = self.phone
         p.open()
         self.page(page)
         p.tap("Сайты")
         p.tap("Добавить сайты")
-        p.tap("Адреса сайтов, по одному на строку")
-        p.type(site)
+        p.tap("Адреса сайтов")
+        p.type(typed or site)
         p.tap("Добавить")
         p.wait(site)
 
@@ -1096,7 +1096,7 @@ class Checks:
         p.shot("only-selected-connected")
         self.goes("one", "example.com", "vpn")
         self.goes("two", "example.com", "direct")
-        self.add_site("Через VPN", "example.org")
+        self.add_site("Через VPN", "example.org", "https://www.example.org/page?a=1,example.org")
         p.wait(re.compile("^Только выбранные приложения"))
         self.applied()
         self.goes("two", "example.org", "vpn")

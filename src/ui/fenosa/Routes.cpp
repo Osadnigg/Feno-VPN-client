@@ -286,6 +286,7 @@ namespace FenosaRouting {
         QCheckBox *exact = nullptr;
         QLineEdit *process = nullptr;
         QPlainTextEdit *sites = nullptr;
+        QString unread; // about words in that field that are no address
         QListWidget *list;
         QFrame *editor;
 
@@ -381,7 +382,12 @@ namespace FenosaRouting {
             dialog.exec();
         }
 
-        void feedback(const QString &text, bool bad = false) {
+        void feedback(QString text, bool bad = false) {
+            if (text.isEmpty()) unread.clear();
+            else if (!bad && !unread.isEmpty()) { // the words are still in the field, waiting for the user
+                text = unread;
+                bad = true;
+            }
             message->setText(text);
             message->setStyleSheet(QStringLiteral("color: %1;").arg((bad ? Fenosa::colors().bad : Fenosa::colors().accentText).name()));
             message->setVisible(!text.isEmpty());
@@ -750,17 +756,15 @@ namespace FenosaRouting {
                 input.append({QDir::isAbsolutePath(text) ? "process_path" : "process_name", text});
                 scan(Scan::Add, input);
             } else {
-                const auto lines = sites->toPlainText().split('\n');
-                for (qsizetype i = 0; i < lines.size(); ++i) {
-                    if (lines.at(i).trimmed().isEmpty()) continue;
-                    auto entry = site(lines.at(i), exact->isChecked());
-                    if (entry.value.isEmpty()) {
-                        feedback(tr("Строка %1 не похожа на адрес сайта. Подойдёт example.com, ссылка или IP-адрес.").arg(i + 1), true);
-                        return;
-                    }
-                    input.append(entry);
-                }
-                if (add(input)) sites->clear();
+                const auto read = FenosaRouting::sites(sites->toPlainText(), exact->isChecked());
+                unread.clear();
+                if (read.sites.isEmpty() && !read.bad.isEmpty())
+                    return feedback(tr("«%1» не похоже на адрес сайта. Подойдёт example.com, ссылка или IP-адрес.").arg(read.bad.first()), true);
+                if (!add(read.sites)) return;
+                sites->setPlainText(read.bad.join('\n')); // what is left to correct
+                if (read.bad.isEmpty()) return;
+                unread = tr("Остальное добавлено, а «%1» не похоже на адрес сайта.").arg(read.bad.first());
+                feedback(unread, true);
             }
         }
 
@@ -1051,8 +1055,9 @@ namespace FenosaRouting {
                 addButton->setObjectName("primary");
                 sites = new QPlainTextEdit;
                 sites->setTabChangesFocus(true);
-                sites->setPlaceholderText(tr("example.com\nПо одному адресу на строку. Можно вставить ссылки и IP."));
-                sites->setAccessibleName(tr("Адреса сайтов, по одному на строку"));
+                sites->setPlaceholderText(tr("example.com\nМожно вставить сразу много и в любом виде: ссылки, домены, IP-адреса."));
+                sites->setAccessibleName(tr("Адреса сайтов"));
+                connect(sites, &QPlainTextEdit::textChanged, this, [this] { unread.clear(); });
                 sites->setFixedHeight(fontMetrics().height() * 3 + 34);
                 form->addWidget(sites);
                 exact = new QCheckBox(tr("Без поддоменов"));

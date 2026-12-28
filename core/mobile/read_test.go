@@ -260,18 +260,49 @@ func TestHappRouting(t *testing.T) {
 
 func TestSites(t *testing.T) {
 	for text, want := range map[string]string{
-		"example.com": "domain_suffix:example.com", "https://www.Example.com/a?b": "domain_suffix:www.example.com", "*.example.com": "domain_suffix:example.com",
+		"example.com": "domain_suffix:example.com", "https://www.Example.com/a?b": "domain_suffix:example.com", "*.example.com": "domain_suffix:example.com",
 		"пример.рф": "domain_suffix:xn--e1afmkfd.xn--p1ai", "1.2.3.4": "ip_cidr:1.2.3.4", "10.1.2.3/8": "ip_cidr:10.0.0.0/8", "[2001:db8::1]": "ip_cidr:2001:db8::1",
 		"example.com:8080": "domain_suffix:example.com", "": "", "localhost": "", "a b.com": "", "1.2.3.4/99": "", "0.0.0.0/0": "", "ftp://x.com": "", "300.1.1.1": "",
-		"a..com": "", "user@example.com": "",
+		"a..com": "", "user@example.com": "", "https://chatgpt.com": "domain_suffix:chatgpt.com", "https://chatgpt.com/%zz?q=a b": "",
+		"HTTPS://ChatGPT.com/c/1#top": "domain_suffix:chatgpt.com", "https://chatgpt.com/%zz": "domain_suffix:chatgpt.com", "//chatgpt.com": "domain_suffix:chatgpt.com",
+		"https:/chatgpt.com": "domain_suffix:chatgpt.com", "wss://chat.example.com:443/ws": "domain_suffix:chat.example.com", "chatgpt.com?x": "domain_suffix:chatgpt.com",
+		"www.ru": "domain_suffix:www.ru", "www.gov.uk": "domain_suffix:www.gov.uk", "https://1.2.3.4/24": "ip_cidr:1.2.3.4", "https://me:pw@example.com": "",
+		"https://example.com/@me": "domain_suffix:example.com",
 	} {
-		got, err := ReadSite(text, false)
+		got, err := site(text, false)
 		if got != want || (err == nil) != (want != "") {
 			t.Errorf("%q: %q, %v; want %q", text, got, err, want)
 		}
 	}
-	if got, _ := ReadSite("example.com", true); got != "domain:example.com" {
+	if got, _ := site("https://www.example.com/", true); got != "domain:www.example.com" {
 		t.Error(got)
+	}
+}
+
+// The same texts as in tst_validation.cpp.
+func TestPastedSites(t *testing.T) {
+	for text, want := range map[string][2]string{
+		"https://chatgpt.com":                               {"chatgpt.com", ""},
+		"chatgpt.com, openai.com;claude.ai  x.com":          {"chatgpt.com openai.com claude.ai x.com", ""},
+		"https://www.chatgpt.com/ chatgpt.com":              {"chatgpt.com", ""},
+		"1. «chatgpt.com»\n2) \"openai.com\".\r\n• <https://x.com/a>\n- *.t.me": {"chatgpt.com openai.com x.com t.me", ""},
+		"https://maps.example.com/@55.7,37.6,index.html":    {"maps.example.com", ""},
+		"https://a.example.com/x,https://b.example.com/y":   {"a.example.com b.example.com", ""},
+		"https://a.example.com/x,b.example.com":             {"a.example.com b.example.com", ""},
+		"https://a.example.com/,b.example.com":              {"a.example.com b.example.com", ""},
+		"\ufeffchatgpt.com\u200b\u00a0[openai.com]":         {"chatgpt.com openai.com", ""},
+		"1.2.3.4,10.1.2.3/8 [2001:db8::1] 2001:db8::":       {"1.2.3.4 10.0.0.0/8 2001:db8::1 2001:db8::", ""},
+		"chatgpt.com привет me@example.com 1.2.3.4/99":      {"chatgpt.com", "привет me@example.com 1.2.3.4/99"},
+		"[ChatGPT](https://chatgpt.com/), [x.com](x.com)":   {"chatgpt.com x.com", ""},
+		"  , ; - \n": {"", ""},
+	} {
+		got := sites(text, false)
+		for i, entry := range got.Sites {
+			_, got.Sites[i], _ = strings.Cut(entry, ":")
+		}
+		if strings.Join(got.Sites, " ") != want[0] || strings.Join(got.Bad, " ") != want[1] {
+			t.Errorf("%q: %q, not understood %q; want %q", text, got.Sites, got.Bad, want)
+		}
 	}
 }
 

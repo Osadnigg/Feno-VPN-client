@@ -40,7 +40,7 @@ fenosa_test(tst_logger SOURCES include/base/Log.h src/base/Log.cpp src/startup/C
 target_include_directories(tst_logger PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/stub)
 target_include_directories(tst_base PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/stub)
 fenosa_test(tst_otp SOURCES src/otp/Otp.cpp)
-fenosa_test(tst_validation SOURCES src/validation/Values.cpp src/validation/Addresses.cpp src/validation/GoRegex.cpp)
+fenosa_test(tst_validation SOURCES src/validation/Values.cpp src/validation/Addresses.cpp src/validation/GoRegex.cpp LIBS Qt6::Network)
 set(BASE src/base/Log.cpp src/base/LogBuffer.cpp src/base/Threads.cpp src/base/UserLog.cpp src/startup/CommandLine.cpp)
 fenosa_test(tst_folder SOURCES src/startup/DataFolder.cpp src/startup/FolderClaim.cpp src/startup/FolderLock.cpp
         src/startup/LaunchMode.cpp src/startup/PreviousCopy.cpp ${BASE})

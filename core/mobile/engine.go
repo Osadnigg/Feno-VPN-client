@@ -55,8 +55,8 @@ func Version() string { return C.Version }
 // ReadDocument reads servers from the answer of a provider, from a file or from the clipboard.
 func ReadDocument(content []byte) string { return string(mustJSON(readDocument(content))) }
 
-// ReadSite turns an address into an entry of a list, for instance "domain_suffix:example.com".
-func ReadSite(text string, exact bool) (string, error) { return site(text, exact) }
+// ReadSites finds the addresses in what the user typed or pasted. It returns the JSON of pasted.
+func ReadSites(text string, exact bool) string { return string(mustJSON(sites(text, exact))) }
 
 // Engine runs one connection at a time.
 type Engine struct {
