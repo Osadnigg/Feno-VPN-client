@@ -124,6 +124,8 @@ object Store {
     var wantedBoot = 0L // when the phone had started, as of that moment
     var checkedUpdates = 0L
     var laterUpdates = 0L // when the user has put off the new version
+    var wantedUpdate = "" // the version that the user has agreed to
+    var updateTries = 0 // how often Feno has begun with it
 
     fun load(context: Context) {
         folder = context.filesDir
@@ -209,6 +211,8 @@ object Store {
         wantedBoot = state.optLong("wantedBoot")
         checkedUpdates = state.optLong("checkedUpdates")
         laterUpdates = state.optLong("laterUpdates")
+        wantedUpdate = state.optString("wantedUpdate")
+        updateTries = state.optInt("updateTries")
     }
 
     private fun state() = JSONObject().apply {
@@ -226,7 +230,7 @@ object Store {
         put("theme", theme).put("sort", sort).put("blockAds", blockAds).put("ipv6", ipv6).put("lan", lan).put("dns", dns)
         put("performance", performance.json())
         put("onBoot", onBoot).put("onOpen", onOpen).put("autoUpdate", autoUpdate).put("wanted", wanted).put("wantedBoot", wantedBoot)
-        put("checkedUpdates", checkedUpdates).put("laterUpdates", laterUpdates)
+        put("checkedUpdates", checkedUpdates).put("laterUpdates", laterUpdates).put("wantedUpdate", wantedUpdate).put("updateTries", updateTries)
     }
 
     private fun saved(list: List<Entry>) = JSONArray(list.map { JSONObject().put("value", it.value).put("on", it.on) })

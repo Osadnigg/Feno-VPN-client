@@ -1296,7 +1296,7 @@ class Checks:
         p.wait(news, 30)
         p.shot("update-at-the-entrance")
         p.tap("Обновить", wait=1)
-        for _ in range(4): # old phones show what the app may do first
+        for _ in range(4 if p.api < 31 else 0): # old phones show what the app may do first; since Android 12 there is no question
             node = p.wait(lambda n: n["kind"] == "Button" and re.match("(Update|Install|Next|Обновить|Установить|Далее)$", n["text"], re.I) and n["app"] != APP, 120)
             p.shot("update-question")
             p.tap(node, wait=3)
@@ -1317,6 +1317,76 @@ class Checks:
         p.shot("updated")
         if p.find(news):
             raise Failed("it offers the version that it has")
+
+    def first_update(self):
+        """Somebody updates who has never let Feno install anything: Feno asks for that first, and goes on after Android has closed it.
+
+        Up to Android 11 the system asks once more. The user says no there, changes their mind, and the file is not loaded again."""
+        p, news = self.phone, re.compile("^Доступна Feno")
+        if not self.options.old:
+            return print("    no older package to begin with: see --old")
+        if p.api < 26:
+            return print("    before Android 8 one switch lets all apps install")
+        after = self.version()
+        p.adb("uninstall", APP)
+        p.adb("install", self.options.old, timeout=1200)
+        before = self.version()
+        self.provider.release, self.provider.package, self.provider.taken = after, self.options.apk, []
+        alive = lambda: p.shell(f"pidof {APP}", check=False)
+        ours = lambda n: n["app"] == APP and n["text"]
+        go = lambda n: n["kind"] == "Button" and re.match("(Update|Install|Обновить|Установить)$", n["text"], re.I) and n["app"] != APP
+        p.open()
+        p.wait(news, 100)
+        p.shot("first-update-offer")
+        p.tap("Обновить", wait=1)
+        p.wait("Разрешите Feno обновляться", 20)
+        p.shot("first-update-permission")
+        if any(name.endswith(".apk") for name in self.provider.taken):
+            raise Failed("it has loaded the update before it may install it")
+        p.tap("Открыть настройки", wait=2)
+        p.tap(lambda n: n["app"] != APP and re.match("(Allow from this source|Разрешить установку из этого источника)$", n["text"], re.I), 20, wait=3)
+        closed = not alive()
+        p.back()
+        time.sleep(4)
+        if not p.find(ours):
+            print("    Feno is not in sight after the settings, so the user opens it")
+            p.open()
+        p.wait(lambda n: n["app"] == APP and re.match("(Обновление Feno продолжается|Загрузка Feno|Устанавливаем Feno)", n["text"]), 60) # it goes on by itself
+        p.shot("first-update-goes-on")
+        if p.api < 31:
+            p.wait(go, 120)
+            p.shot("first-update-question")
+            p.tap(lambda n: n["kind"] == "Button" and re.match("(Cancel|Отмена)$", n["text"], re.I) and n["app"] != APP, wait=3)
+            if not p.find(ours):
+                p.open()
+            time.sleep(3)
+            if p.find(news) or p.find(go):
+                raise Failed("the user has said no, and it asks again at once")
+            self.page("Настройки")
+            self.reach("Проверить обновления")
+            p.tap("Проверить обновления")
+            p.wait(news, 60)
+            p.tap("Обновить", wait=1)
+            p.tap(go, 120, wait=3)
+        else:
+            p.wait(re.compile("^Устанавливаем Feno"), 120)
+            p.shot("first-update-installs")
+        end = time.time() + 120 * p.slow
+        while self.version() == before and time.time() < end:
+            time.sleep(2)
+        if self.version() != after:
+            raise Failed(f"still version {self.version()}")
+        packages = [name for name in self.provider.taken if name.endswith(".apk")]
+        print(f"    {before} → {after}, Android {'has' if closed else 'has not'} closed Feno for the permission, loaded: {packages}")
+        if len(packages) != 1:
+            raise Failed("the same file was loaded again")
+        time.sleep(5)
+        p.open()
+        p.shot("first-update-done")
+        lines = [line for line in self.journal() if "Feno закрывалась" in line]
+        print("    " + "\n    ".join(lines[-3:]))
+        if p.api >= 30 and not lines:
+            raise Failed("the log does not say why Feno has ended")
 
     def replaced(self):
         """The published version makes room for this one: the key is the same, and everything stays as it was."""
@@ -1375,7 +1445,7 @@ def main():
     phone.adb("reverse", "tcp:8000", "tcp:8000")
     checks = Checks(phone, exit_server, provider, options)
     every = ["start", "latency", "group", "connect", "protocols", "auto", "crowd", "steady", "switches", "without_vpn", "on_both_lists", "only_selected", "sites", "with_provider",
-             "performance", "network", "killed", "keyboard", "screens", "disconnect", "icon", "update", "replaced"]
+             "performance", "network", "killed", "keyboard", "screens", "disconnect", "icon", "update", "first_update", "replaced"]
     failed = []
     for name in options.scenarios or every:
         started = time.time()

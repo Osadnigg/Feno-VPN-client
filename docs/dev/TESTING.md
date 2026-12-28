@@ -71,7 +71,11 @@ Android обновляет приложение, только если нова�
 python tests/android/checks.py --apk Feno-android-x86_64.apk --probes android/probe/build/outputs/apk --shots shots
 ```
 
-С `--sing-box` и `--xray` (файлы программ для этого компьютера) проверяются и настоящие протоколы: Reality, Trojan, Hysteria 2, TUIC, Shadowsocks, VMess, XHTTP. С `--published <файл>` новая сборка ставится поверх выпущенной: подходит ли ключ, остались ли подписка и списки.
+С `--sing-box` и `--xray` (файлы программ для этого компьютера) проверяются и настоящие протоколы: Reality, Trojan, Hysteria 2, TUIC, Shadowsocks, VMess, XHTTP. С `--published <файл>` новая сборка ставится поверх выпущенной: подходит ли ключ, остались ли подписка и списки. С `--old <файл>` Feno обновляет себя сама: для этого нужна сборка с версией поменьше и адресом этого компьютера вместо GitHub.
+
+```bash
+KEEP_CORE=1 bash script/build_android.sh 1.2.2 -PfenoReleases=http://127.0.0.1:8000 :app:assembleRelease
+```
 
 ## Модульные тесты
 

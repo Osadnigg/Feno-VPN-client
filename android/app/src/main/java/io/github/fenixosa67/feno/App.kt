@@ -2,7 +2,10 @@
 package io.github.fenixosa67.feno
 
 import android.annotation.SuppressLint
+import android.annotation.TargetApi
+import android.app.ActivityManager
 import android.app.Application
+import android.app.ApplicationExitInfo
 import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
@@ -18,6 +21,9 @@ import io.github.fenixosa67.feno.core.mobile.Mobile
 import org.json.JSONObject
 import java.io.File
 import java.security.MessageDigest
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
@@ -28,6 +34,11 @@ class App : Application() {
         Core.open(this)
         Flags.load(this)
         Store.load(this)
+        Endings.watch()
+        Core.io.execute {
+            runCatching { Updates.clean() }
+            Endings.tell(this)
+        }
         RefreshJob.plan(this)
         followNight(resources.configuration)
         // Later, because Android may be starting the service in this very moment.
@@ -57,6 +68,53 @@ class App : Application() {
 /** See [App.followNight]. */
 class Night : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {}
+}
+
+/** Why Feno ended, for the journal: the user only sees that it is gone. */
+object Endings {
+    private val file get() = File(Core.app.filesDir, "ended.txt")
+
+    /** Before Android 11 nobody else remembers a mistake of Feno itself. */
+    fun watch() {
+        val usual = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, error ->
+            runCatching {
+                val causes = generateSequence(error) { it.cause }.take(3).joinToString(" ← ") { cause ->
+                    "$cause " + cause.stackTrace.filter { "feno" in it.className }.take(3).joinToString(" ") { "${it.fileName}:${it.lineNumber}" }
+                }
+                file.writeText("${System.currentTimeMillis()} ${causes.replace('\n', ' ').take(900)}")
+            }
+            usual?.uncaughtException(thread, error)
+        }
+    }
+
+    fun tell(context: Context) = runCatching {
+        val clock = SimpleDateFormat("dd.MM HH:mm", Locale.ROOT)
+        val mistake = file.takeIf { it.isFile }?.readText().orEmpty()
+        file.delete()
+        if (mistake.isNotEmpty()) {
+            Core.engine.write("Feno закрылась из-за ошибки ${clock.format(Date(mistake.substringBefore(' ').toLongOrNull() ?: 0L))}: ${mistake.substringAfter(' ')}")
+        }
+        if (Build.VERSION.SDK_INT < 30) return@runCatching
+        val manager = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+        val seen = System.currentTimeMillis() - 24 * 3600_000L
+        for (end in manager.getHistoricalProcessExitReasons(null, 0, 5).filter { it.timestamp > seen }.reversed()) {
+            val about = end.description.orEmpty().replace('\n', ' ').take(200)
+            Core.engine.write("Feno закрывалась ${clock.format(Date(end.timestamp))}: ${reason(end)}${if (about.isEmpty()) "" else " ($about)"}")
+        }
+    }.let {}
+
+    @TargetApi(30)
+    private fun reason(end: ApplicationExitInfo) = when (end.reason) {
+        ApplicationExitInfo.REASON_EXIT_SELF -> "сама, ${end.status}"
+        ApplicationExitInfo.REASON_SIGNALED -> "её завершила система, сигнал ${end.status}"
+        ApplicationExitInfo.REASON_LOW_MEMORY -> "телефону не хватило памяти"
+        ApplicationExitInfo.REASON_CRASH, ApplicationExitInfo.REASON_CRASH_NATIVE, ApplicationExitInfo.REASON_INITIALIZATION_FAILURE -> "ошибка"
+        ApplicationExitInfo.REASON_ANR -> "долго не отвечала"
+        ApplicationExitInfo.REASON_PERMISSION_CHANGE -> "изменились разрешения"
+        ApplicationExitInfo.REASON_USER_REQUESTED, ApplicationExitInfo.REASON_USER_STOPPED -> "её закрыли, обновили или остановили"
+        else -> "система, причина ${end.reason}"
+    }
 }
 
 /** What the parts of the app share: the engine and the threads. */

@@ -292,6 +292,9 @@ const keptLines = 300
 
 var colors = regexp.MustCompile("\x1b\\[[0-9;]*m")
 
+// Write puts a line of the app into the log.
+func (e *Engine) Write(line string) { e.note(line) }
+
 func (e *Engine) note(line string) {
 	line = colors.ReplaceAllString(line, "")
 	e.stateMu.Lock()

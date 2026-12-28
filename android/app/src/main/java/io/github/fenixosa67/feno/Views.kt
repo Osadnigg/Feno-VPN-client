@@ -561,6 +561,10 @@ open class Sheet(val activity: Activity, title: String) : Dialog(activity, R.sty
         root.clipToPadding = true
     }
 
+    fun name(title: String) {
+        heading.text = title
+    }
+
     /** A long list between the rest and the buttons, which scrolls by itself. */
     fun fill(view: View, share: Float) {
         (scroll.layoutParams as LinearLayout.LayoutParams).weight = 0f
