@@ -11,6 +11,7 @@
 #include "include/subscription/OtherWords.h"
 #include "include/subscription/Placeholder.h"
 #include "include/subscription/ServerNotes.h"
+#include "include/subscription/ServerOrder.h"
 #include "include/subscription/reading/AmneziaExport.h"
 #include "include/subscription/reading/Formats.h"
 #include "include/subscription/reading/YamlMerge.h"
@@ -76,6 +77,16 @@ class TestSubscriptions : public QObject {
     Q_OBJECT
 
 private slots:
+    void serversToTry() {
+        using Subscription::ServersToTry;
+        // Group 1: working ones of 90 and 30 ms, a silent one. Group 2: a new one, a working one of 50 ms.
+        const QList<Subscription::KnownServer> all{{1, 1, 90}, {2, 1, 30}, {3, 1, -1}, {4, 2, 0}, {5, 2, 50}};
+        QCOMPARE(ServersToTry(all, -1, 10), QList<int>({2, 5, 1, 4, 3}));
+        QCOMPARE(ServersToTry(all, 3, 10), QList<int>({3, 5, 2, 1, 4}));
+        QCOMPARE(ServersToTry(all, -1, 2), QList<int>({2, 5}));
+        QVERIFY(ServersToTry({}, 7, 5).isEmpty());
+    }
+
     void missingAutoFallback() {
         auto config = QJsonDocument::fromJson(R"({
             "outbounds":[{"protocol":"freedom","tag":"pool-direct"},{"protocol":"vless","tag":"outside"},{"protocol":"vless","tag":"pool-1"}],

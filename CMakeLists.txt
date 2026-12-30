@@ -286,10 +286,14 @@ set(PROJECT_SOURCES
         src/subscription/Placeholder.cpp
         include/subscription/ProviderRouting.h
         src/subscription/ProviderRouting.cpp
+        include/subscription/SavedWay.h
+        src/subscription/SavedWay.cpp
         include/subscription/ServerIntake.h
         src/subscription/ServerIntake.cpp
         include/subscription/ServerNotes.h
         src/subscription/ServerNotes.cpp
+        include/subscription/ServerOrder.h
+        src/subscription/ServerOrder.cpp
         include/subscription/ServerTwins.h
         src/subscription/ServerTwins.cpp
         include/subscription/reading/AmneziaExport.h

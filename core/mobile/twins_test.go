@@ -46,7 +46,7 @@ func TestTwinsBringPins(t *testing.T) {
 	defer provider.Close()
 
 	got := answer{document: &document{}}
-	text := NewEngine(nil).FetchSubscription(provider.URL, `{"User-Agent":"FenOsa/1.3.0","x-hwid":"abc"}`, false)
+	text := NewEngine(nil).FetchSubscription(provider.URL, `{"User-Agent":"FenOsa/1.3.0","x-hwid":"abc"}`, "", false)
 	if err := json.Unmarshal([]byte(text), &got); err != nil {
 		t.Fatal(err)
 	}
@@ -115,7 +115,7 @@ func TestChoosersReplaceTheirLinks(t *testing.T) {
 	fetch := func(want string) answer {
 		t.Helper()
 		got := answer{document: &document{}}
-		text := NewEngine(nil).FetchSubscription(provider.URL, `{"User-Agent":"FenOsa/1.5.1"}`, false)
+		text := NewEngine(nil).FetchSubscription(provider.URL, `{"User-Agent":"FenOsa/1.5.1"}`, "", false)
 		if err := json.Unmarshal([]byte(text), &got); err != nil || got.Error != "" || len(got.Servers) != len(links) || strings.Join(asked, " ") != want {
 			t.Fatalf("%v, asked as %v: %s", err, asked, text)
 		}

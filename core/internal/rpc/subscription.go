@@ -11,13 +11,20 @@ import (
 	"time"
 
 	"FenOsaCore/gen"
+	"FenOsaCore/internal/firstway"
 
 	M "github.com/sagernet/sing/common/metadata"
 )
 
 // FetchSubscription dials the selected outbound itself. Sending this through
 // the mixed inbound would let split routing send the request outside the VPN.
+//
+// While nothing runs, the request may bring saved servers along. They get a box of their own that has no Tun and no entrance for
+// other programs, and that is gone together with the request.
 func (c *core) FetchSubscription(ctx context.Context, in *gen.SubscriptionReq) (*gen.SubscriptionResp, error) {
+	if in.GetConfig() != "" {
+		return c.fetchThroughSaved(ctx, in)
+	}
 	running := c.box.Load()
 	if running == nil {
 		return &gen.SubscriptionResp{}, nil
@@ -35,6 +42,33 @@ func (c *core) FetchSubscription(ctx context.Context, in *gen.SubscriptionReq) (
 	return subscriptionGET(ctx, in, func(_ context.Context, network, address string) (net.Conn, error) {
 		return server.DialContext(ctx, network, M.ParseSocksaddr(address))
 	}), nil
+}
+
+func (c *core) fetchThroughSaved(ctx context.Context, in *gen.SubscriptionReq) (*gen.SubscriptionResp, error) {
+	env, err := c.testBox(in, false, false)
+	if err != nil {
+		return nil, err
+	}
+	defer env.Close()
+	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	defer cancel()
+	answer, at := firstway.Take(ctx, len(env.Tags), firstway.Pause, func(ctx context.Context, n int) (*gen.SubscriptionResp, bool) {
+		server, found := env.Box.Outbound().Outbound(env.Tags[n])
+		if !found {
+			return nil, false
+		}
+		ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		defer cancel()
+		answer := subscriptionGET(ctx, in, func(_ context.Context, network, address string) (net.Conn, error) {
+			return server.DialContext(ctx, network, M.ParseSocksaddr(address))
+		})
+		return answer, answer.GetStatus() != 0
+	})
+	if at < 0 {
+		return &gen.SubscriptionResp{}, nil
+	}
+	answer.OutboundTag = new(env.Tags[at])
+	return answer, nil
 }
 
 // The URL is a credential. Never put it or a net/http error on the log or IPC error channel.

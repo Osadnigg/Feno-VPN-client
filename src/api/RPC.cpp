@@ -200,7 +200,8 @@ namespace API {
     // ---- Tests of servers
 
     libcore::SubscriptionResp Client::FetchSubscription(const libcore::SubscriptionReq &request) {
-        return ask<libcore::SubscriptionResp>({"FetchSubscription", nullptr, 23000}, request).value_or(libcore::SubscriptionResp());
+        const bool isThroughSaved = request.config && !request.config->empty(); // then servers are tried one after another
+        return ask<libcore::SubscriptionResp>({"FetchSubscription", nullptr, isThroughSaved ? 60000 : 23000}, request).value_or(libcore::SubscriptionResp());
     }
 
     libcore::TestResp Client::Test(bool *rpcOK, const libcore::TestReq &request, QString *coreError, int timeoutMs) {

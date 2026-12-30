@@ -60,11 +60,15 @@ namespace Subscription {
         // The document has only placeholders for servers; the name of the first one, by which the provider says why.
         std::optional<QString> placeholder;
 
+        // The answer has not arrived, or only a part of it.
+        bool isCut = false;
+
         [[nodiscard]] bool ok() const { return error.isEmpty(); }
     };
 
     // title: what the log calls the subscription. Blocks until the answer is here. A provider that turns the program's own name away
-    // without a reason, with an error or with placeholders, is asked again under names that providers know.
+    // without a reason, with an error or with placeholders, is asked again under names that providers know. While no connection runs, an
+    // address that cannot be reached directly is asked through a saved server. That starts no VPN: see SavedWay.h.
     Download Fetch(const QString &url, const QString &title, const RequestIdentity &identity);
 
     // Whether the document is a page for a browser.

@@ -22,6 +22,8 @@ import (
 	"strings"
 	"time"
 
+	"FenOsaCore/internal/firstway"
+
 	"github.com/sagernet/sing-box/common/certificate"
 	"github.com/sagernet/sing-box/log"
 	"github.com/sagernet/sing-box/option"
@@ -107,11 +109,20 @@ func isLoopback(host string) bool {
 	return host == "localhost" || ip != nil && ip.IsLoopback()
 }
 
-// FetchSubscription asks the provider. headers is a JSON object; what is in it goes only to the host of the address.
-func (e *Engine) FetchSubscription(address string, headers string, mozilla bool) string {
+// FetchSubscription asks the provider. headers is a JSON object; what is in it goes only to the host of the address. saved is a JSON list
+// of servers, the likeliest first: without a connection one of them helps when the provider cannot be reached directly.
+func (e *Engine) FetchSubscription(address string, headers string, saved string, mozilla bool) string {
 	// Keep every request, including requests under another app name, on
 	// the selected VPN. Only a disconnected engine should use a direct dial.
-	result, err := fetchComplete(address, headers, mozilla, e.throughServer())
+	dial := e.throughServer()
+	result, err := fetchComplete(address, headers, mozilla, dial)
+	blockedEverywhere := false
+	if dial == nil && isBlocked(err) {
+		other, second, asked := e.fetchThroughSaved(address, headers, saved, mozilla)
+		if blockedEverywhere = asked && isBlocked(second); asked && !blockedEverywhere {
+			result, err = other, second
+		}
+	}
 	if err != nil {
 		// The address is a secret, and errors of Go repeat it.
 		var failed *url.Error
@@ -122,12 +133,89 @@ func (e *Engine) FetchSubscription(address string, headers string, mozilla bool)
 			result = &answer{}
 		}
 		result.document, result.Error = &document{}, friendly(err)
+		if blockedEverywhere {
+			result.Error += " Через сохранённые серверы тоже не вышло."
+		}
 	}
 	// With the traffic or the devices used up some send nothing else and say why in the announcement.
 	if result.Error != "" && result.Announce != "" {
 		result.Error += "\nОбъявление провайдера: " + result.Announce
 	}
 	return string(mustJSON(result))
+}
+
+// isBlocked: the network, and not the provider, seems to have answered: with nothing, with a part, or with a page that forbids.
+func isBlocked(err error) bool {
+	var network *url.Error
+	var status badStatus
+	return errors.As(err, &network) || errors.Is(err, errWebPage) || errors.As(err, &status) && (status == 403 || status == 451)
+}
+
+const (
+	enoughSaved   = 12
+	savedPatience = 20 * time.Second
+)
+
+// fetchThroughSaved asks through the first of the saved servers that reaches the provider. They run in a box of their own, without the
+// tunnel and without an entrance for other apps, and it is gone when this returns. asked: there were servers to try.
+func (e *Engine) fetchThroughSaved(address, headers, saved string, mozilla bool) (result *answer, err error, asked bool) {
+	var servers []*Server
+	if json.Unmarshal([]byte(saved), &servers) != nil || len(servers) == 0 {
+		return nil, nil, false
+	}
+	bench := newBench(e.platform, servers[:min(len(servers), enoughSaved)], mozilla)
+	defer bench.close()
+	var usable []int
+	for i, isUsable := range bench.usable {
+		if isUsable {
+			usable = append(usable, i)
+		}
+	}
+	if len(usable) == 0 {
+		return nil, nil, false
+	}
+	through := func(ctx context.Context, n int) dialFunc {
+		tag := strconv.Itoa(usable[n])
+		server, found := bench.box.Outbound().Outbound(tag)
+		return func(dialing context.Context, network, address string) (net.Conn, error) {
+			if !found {
+				return nil, net.ErrClosed
+			}
+			dialing, cancel := context.WithCancel(dialing)
+			defer cancel()
+			defer context.AfterFunc(ctx, cancel)()
+			conn, err := server.DialContext(dialing, network, metadata.ParseSocksaddr(address))
+			if err == nil {
+				context.AfterFunc(ctx, func() { _ = conn.Close() })
+			}
+			return conn, err
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+	_, first := firstway.Take(ctx, len(usable), firstway.Pause, func(ctx context.Context, n int) (bool, bool) {
+		if tag := strconv.Itoa(usable[n]); bench.Blind(tag) {
+			// Until its observatory has looked around, only the fallback answers.
+			if known, ok := bench.Wake(ctx, tag); ok {
+				select {
+				case <-time.After(time.Until(known)):
+				case <-ctx.Done():
+				}
+			}
+		}
+		_, err := fetchSubscription(address, headers, mozilla, through(ctx, n), savedPatience)
+		return true, !isBlocked(err)
+	})
+	if first < 0 {
+		return nil, &url.Error{Op: "Get", Err: errors.New("no server helped")}, true
+	}
+	all, done := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer done()
+	result, err = fetchComplete(address, headers, mozilla, through(all, first))
+	if err == nil {
+		e.note("the subscription came through a saved server, without a connection")
+	}
+	return result, err, true
 }
 
 func friendly(err error) string {
@@ -147,6 +235,7 @@ var (
 	errNeedsDevice = errors.New("Провайдер требует ID устройства. Включите «Передавать ID устройства» для этой подписки.")
 	errOtherDevice = errors.New("Провайдер не принял ID этого устройства. Напишите в его поддержку.")
 	errBlocked     = errors.New("Провайдер заблокировал это устройство. Напишите в его поддержку.")
+	errWebPage     = errors.New("По этой ссылке открывается страница сайта, а не подписка. Скопируйте ссылку на саму подписку.")
 )
 
 // isRefusal: the provider has said why, so it is not about the name of the app.
@@ -297,7 +386,7 @@ func fetchSubscription(address, headers string, mozilla bool, dial dialFunc, pat
 	defer response.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(response.Body, maxAnswer))
 	if err != nil {
-		return nil, err
+		return nil, &url.Error{Op: "Get", URL: at.Host, Err: err}
 	}
 	top := topOf(body)
 	result := &answer{document: &document{}}
@@ -326,7 +415,7 @@ func fetchSubscription(address, headers string, mozilla bool, dial dialFunc, pat
 	}
 	start := bytes.ToLower(bytes.TrimSpace(body[:min(len(body), 200)]))
 	if bytes.HasPrefix(start, []byte("<!doctype html")) || bytes.HasPrefix(start, []byte("<html")) {
-		return result, errors.New("По этой ссылке открывается страница сайта, а не подписка. Скопируйте ссылку на саму подписку.")
+		return result, errWebPage
 	}
 	routing := result.Routing
 	if result.document = readDocument(body); routing != nil {

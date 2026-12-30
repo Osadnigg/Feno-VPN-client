@@ -520,6 +520,48 @@ def refresh_route(t):
 
 
 @check
+def refresh_saved(t):
+    """With the VPN off a provider that cannot be reached directly is asked through a saved server, and nothing else changes."""
+    dead, works = t.fx.server(dead=True), t.fx.server()
+    folder = t.data(sub_auto_update="-5")
+    app = t.start(folder)
+    t.subscribe(app, "saved", "Local", [link(dead, "Dead"), link(works, "Works")])
+    app.kill()
+    with app.database() as db:
+        db.execute("UPDATE groups SET url=replace(url, '127.0.0.1', 'subscription.invalid') WHERE url<>''")
+    app = t.start(folder)
+    refresh = dict(cls="Fenosa::ActionTile", has="Обновить подписку")
+    hero = app.wait(cls="Fenosa::Hero")["a11y"]
+    t.fx.subscriptions["saved"] = ([link(dead, "Dead"), link(works, "By hand")], {})
+    app.click(**refresh)
+    seen = set()
+    def arrived(name):
+        seen.add(app.wait(cls="Fenosa::Hero")["a11y"])
+        return name in names(app)
+    app.until(lambda: arrived("By hand"), 40, "a manual update with the VPN off")
+    target = ("subscription.invalid", t.fx.port)
+    t.expect(target in t.fx.proxied[works], "the provider was asked through the saved server")
+    t.expect({host for host, _ in t.fx.proxied[works]} == {"subscription.invalid"}, f"nothing else went there: {t.fx.proxied[works]}")
+    t.expect(all("Отключено" in text for text in seen) and "Отключено" in hero, f"the power button has not moved: {seen}")
+    app.wait(20, **refresh)
+    with socket.socket() as s:
+        t.expect(s.connect_ex(("127.0.0.1", int(app.setting("inbound_socks_port")))) != 0, "no local port was opened")
+    stop(app)
+
+    with app.database() as db:
+        db.execute("UPDATE groups SET sub_options_json=json_set(sub_options_json, '$.refresh_on_start',json('true')) WHERE url<>''")
+    t.fx.subscriptions["saved"] = ([link(dead, "Only dead now")], {})
+    app = t.start(folder)
+    app.until(lambda: "Only dead now" in names(app), 40, "an automatic update with the VPN off")
+    t.fx.subscriptions["saved"] = ([link(works, "Must not arrive")], {})
+    app.wait(20, **refresh)
+    app.click(**refresh)
+    app.wait(5, cls="Fenosa::ActionTile", has="Обновляем подписку")
+    app.wait(60, **refresh)
+    t.expect(names(app) == ["Only dead now"], f"the old servers stay after a failure: {names(app)}")
+
+
+@check
 def refresh_ping(t):
     """Refresh is quiet by default. Opting in tests the complete updated list even under a filter."""
     a, b, c, spare = [t.fx.server(0.25) for _ in range(4)]

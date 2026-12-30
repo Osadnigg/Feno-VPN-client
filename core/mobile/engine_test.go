@@ -31,6 +31,7 @@ const (
 // vpnServer is a SOCKS server that notes which hosts were asked for and answers every request itself.
 type vpnServer struct {
 	port int
+	body string // what it answers with; empty: nothing, with the status 204
 	mu   sync.Mutex
 	seen []string
 }
@@ -88,6 +89,10 @@ func (s *vpnServer) serve(conn net.Conn) {
 	s.mu.Lock()
 	s.seen = append(s.seen, strings.Split(request.Host, ":")[0], host)
 	s.mu.Unlock()
+	if s.body != "" {
+		_, _ = fmt.Fprintf(conn, "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: %d\r\n\r\n%s", len(s.body), s.body)
+		return
+	}
 	_, _ = io.WriteString(conn, "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
 }
 
@@ -635,7 +640,7 @@ func TestSubscription(t *testing.T) {
 	defer server.Close()
 	fetch := func(path string) (a answer) {
 		a.document = &document{}
-		if err := json.Unmarshal([]byte(NewEngine(nil).FetchSubscription(server.URL+path, `{"User-Agent":"FenOsa/1.1.0","x-hwid":"abc"}`, false)), &a); err != nil {
+		if err := json.Unmarshal([]byte(NewEngine(nil).FetchSubscription(server.URL+path, `{"User-Agent":"FenOsa/1.1.0","x-hwid":"abc"}`, "", false)), &a); err != nil {
 			t.Fatal(err)
 		}
 		return a
@@ -655,7 +660,7 @@ func TestSubscription(t *testing.T) {
 	if a := fetch("/spent"); !strings.Contains(a.Error, "нет серверов") || !strings.Contains(a.Error, "Трафик кончился") || !a.HasNotes || a.Up != 60 {
 		t.Errorf("%s", mustJSON(a))
 	}
-	if text := NewEngine(nil).FetchSubscription("http://example.com/secret", "{}", false); !strings.Contains(text, "не защищена") || strings.Contains(text, "secret") {
+	if text := NewEngine(nil).FetchSubscription("http://example.com/secret", "{}", "", false); !strings.Contains(text, "не защищена") || strings.Contains(text, "secret") {
 		t.Error(text)
 	}
 }
@@ -699,7 +704,7 @@ func TestKnownNames(t *testing.T) {
 		asked = nil
 		a := answer{document: &document{}}
 		headers := string(mustJSON(map[string]string{"User-Agent": "FenOsa/1.2.0", "x-hwid": c.device}))
-		if err := json.Unmarshal([]byte(NewEngine(nil).FetchSubscription(server.URL+c.path, headers, false)), &a); err != nil {
+		if err := json.Unmarshal([]byte(NewEngine(nil).FetchSubscription(server.URL+c.path, headers, "", false)), &a); err != nil {
 			t.Fatal(err)
 		}
 		if strings.Join(asked, " ") != c.asked || (a.Error == "") != (c.problem == "") || !strings.Contains(a.Error, c.problem) || (len(a.Servers) == 1) != (c.problem == "") {
@@ -774,11 +779,49 @@ func TestFetchThroughServer(t *testing.T) {
 	var direct atomic.Int32
 	provider := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { direct.Add(1) }))
 	defer provider.Close()
-	engine.FetchSubscription(provider.URL, "{}", false)
+	engine.FetchSubscription(provider.URL, "{}", "", false)
 	if direct.Load() != 0 || !vpn.saw("127.0.0.1") {
 		t.Error("the subscription did not stay on the running VPN")
 	}
 	if _, err := engine.Latest("http://unknown.invalid", false); err == nil || !strings.Contains(err.Error(), "204") || !vpn.saw("unknown.invalid") {
 		t.Errorf("%v, %v", err, vpn.seen)
+	}
+}
+
+// Without a connection a saved server helps, and only where the provider cannot be reached directly.
+func TestFetchThroughSavedServer(t *testing.T) {
+	if err := Setup(t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	const servers = "socks://a.example.com:1080#1\n"
+	vpn, dead := newVPNServer(t), freePort(t)
+	vpn.body = servers
+	saved := string(mustJSON([]*Server{socksServer(dead), socksServer(vpn.port)}))
+	engine := NewEngine(nil)
+	fetch := func(address, saved string) (a answer) {
+		a.document = &document{}
+		if err := json.Unmarshal([]byte(engine.FetchSubscription(address, "{}", saved, false)), &a); err != nil {
+			t.Fatal(err)
+		}
+		return a
+	}
+
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, servers) }))
+	defer provider.Close()
+	if a := fetch(provider.URL, saved); a.Error != "" || len(a.Servers) != 1 || vpn.saw("127.0.0.1") {
+		t.Errorf("a provider that answers was asked through a server: %q", a.Error)
+	}
+	unreachable := fmt.Sprintf("http://127.0.0.1:%d/secret", freePort(t))
+	if a := fetch(unreachable, ""); a.Error == "" || strings.Contains(a.Error, "сохранённые") {
+		t.Errorf("without saved servers: %q", a.Error)
+	}
+	if a := fetch(unreachable, saved); a.Error != "" || len(a.Servers) != 1 || !vpn.saw("127.0.0.1") {
+		t.Errorf("through the saved server: %q, %d servers", a.Error, len(a.Servers))
+	}
+	if a := fetch(unreachable, string(mustJSON([]*Server{socksServer(dead)}))); !strings.Contains(a.Error, "Через сохранённые серверы тоже не вышло") || strings.Contains(a.Error, "secret") {
+		t.Errorf("through dead servers: %q", a.Error)
+	}
+	if engine.running != nil || engine.traffic() != nil {
+		t.Error("the request has left a connection")
 	}
 }

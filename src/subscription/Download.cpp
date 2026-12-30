@@ -10,6 +10,7 @@
 #include "include/net/Http.h"
 #include "include/subscription/DocumentText.h"
 #include "include/subscription/Placeholder.h"
+#include "include/subscription/SavedWay.h"
 #include "include/subscription/ServerNotes.h"
 
 #include <QDateTime>
@@ -79,9 +80,12 @@ namespace Subscription {
             return {};
         }
 
-        // A request to the mixed proxy would still follow split routing.
-        // Ask the core for the running exit itself, without a direct retry.
-        Http::Response viaRunningServer(const QUrl &address, const Http::Options &options) {
+        // Direct: as the computer itself does it, but through the VPN while one runs. Saved: through a saved server, with the VPN off.
+        enum class Way { Direct, Saved };
+
+        // Through the core. A request to the mixed proxy would still follow split routing, so the core is asked for the running exit
+        // itself, without a direct retry.
+        Http::Response viaCore(const QUrl &address, const Http::Options &options, Way way) {
             libcore::SubscriptionReq req;
             req.url = address.toEncoded().toStdString();
             req.http11 = !options.http2;
@@ -90,11 +94,19 @@ namespace Subscription {
             req.headers["User-Agent"] = options.userAgent.toStdString();
             for (const auto &[key, value] : options.headers) req.headers[key.toStdString()] = value.toStdString();
 
-            const auto answer = API::defaultClient->FetchSubscription(req);
+            SavedAnswer saved;
+            if (way == Way::Saved) {
+                saved = AskThroughSaved(req);
+                if (saved.response.status.value_or(0) != 0) LogForUser(QObject::tr("Подписка открылась через сервер «%1». Сам VPN не включался.").arg(saved.server));
+            }
+            const auto answer = way == Way::Saved ? std::move(saved.response) : API::defaultClient->FetchSubscription(req);
             Http::Response response;
             response.status = answer.status.value_or(0);
             if (response.status < 200 || response.status >= 300) {
-                response.error = response.status ? QObject::tr("HTTP %1").arg(response.status) : QObject::tr("Не удалось загрузить подписку через VPN.");
+                if (response.status) response.error = QObject::tr("HTTP %1").arg(response.status);
+                else if (way == Way::Direct) response.error = QObject::tr("Не удалось загрузить подписку через VPN.");
+                else if (saved.asked == 0) response.error = QObject::tr("сохранённых серверов, через которые можно попробовать, нет");
+                else response.error = QObject::tr("через сохранённые серверы тоже не вышло, проверено: %1").arg(saved.asked);
             }
             if (answer.body) response.data = QByteArray(reinterpret_cast<const char *>(answer.body->data()), answer.body->size());
             for (const auto &[name, value] : answer.headers)
@@ -102,7 +114,11 @@ namespace Subscription {
             return response;
         }
 
-        Http::Response request(const QString &url, const RequestIdentity &identity) {
+        bool isLocal(const QUrl &address) {
+            return address.host() == QLatin1String("localhost") || QHostAddress(address.host()).isLoopback();
+        }
+
+        Http::Response request(const QString &url, const RequestIdentity &identity, Way way) {
             Http::Options options;
             options.subscriptionDownload = true;
             options.maxBytes = 64LL * 1024 * 1024;
@@ -116,8 +132,11 @@ namespace Subscription {
                 options.strictTls = true;
             }
             const QUrl address(url);
-            const bool local = address.host() == QLatin1String("localhost") || QHostAddress(address.host()).isLoopback();
-            if (!local && Engine::Lifecycle::RunningProfileId() >= 0) return viaRunningServer(address, options);
+            if (!isLocal(address)) {
+                // Somebody may have switched the VPN on meanwhile.
+                if (Engine::Lifecycle::RunningProfileId() >= 0) return viaCore(address, options, Way::Direct);
+                if (way == Way::Saved) return viaCore(address, options, Way::Saved);
+            }
             return Http::Get(url, options);
         }
 
@@ -163,7 +182,7 @@ namespace Subscription {
     }
 
     namespace {
-        Download fetchOnce(const QString &url, const QString &title, const RequestIdentity &identity) {
+        Download fetchOnce(const QString &url, const QString &title, const RequestIdentity &identity, Way way) {
             const auto failed = [&title](Download &&download) {
                 // The page that came with the error stays out of the log: it may repeat the request with the device ID.
                 LogForUser(QStringLiteral("<<<<<<<< ") + QObject::tr("Requesting subscription %1 error: %2").arg(title, download.error));
@@ -172,10 +191,11 @@ namespace Subscription {
             if (const auto problem = requestProblem(url, identity); !problem.isEmpty()) return failed({.error = problem});
 
             LogForUser(QStringLiteral(">>>>>>>> ") + QObject::tr("Requesting subscription: %1").arg(title));
-            const auto response = request(url, identity);
+            const auto response = request(url, identity, way);
             Download result{.device = deviceAnswerIn(response)};
             if (!response.error.isEmpty()) {
                 result.error = ServerNotes::withoutAddresses(response.error, url);
+                result.isCut = response.status == 0 || (response.status >= 200 && response.status < 300);
                 return failed(std::move(result));
             }
 
@@ -195,22 +215,54 @@ namespace Subscription {
             }
             return result;
         }
+
+        Download fetchByName(const QString &url, const QString &title, const RequestIdentity &identity, Way way) {
+            auto download = fetchOnce(url, title, identity, way);
+            // A name that the user has chosen stays.
+            if (!refusedSilently(download) || identity.userAgent != Configs::Settings().GetUserAgent(true)) return download;
+            const auto why = download.ok() ? QObject::tr("прислал заглушку вместо серверов") : QObject::tr("ошибка %1").arg(download.device.status);
+            for (const auto &name : knownNames) {
+                LogForUser(QObject::tr("Провайдер не отдал %1 приложению Feno (%2). Пробуем с именем %3.").arg(title, why, name));
+                auto other = identity;
+                other.userAgent = name;
+                auto answer = fetchOnce(url, title, other, way);
+                // A refusal with a reason, such as the limit of devices, tells the user more than the silent one.
+                if ((answer.ok() && !answer.placeholder) || answer.device.refused()) return answer;
+            }
+            return download;
+        }
+
+        // The network, and not the provider, seems to have answered: with nothing, with a part, or with a page that forbids.
+        bool isBlocked(const Download &download) {
+            if (download.device.refused()) return false;
+            if (download.ok()) return IsWebPage(download.body);
+            return download.isCut || download.device.status == 403 || download.device.status == 451;
+        }
+
+        bool isAnswer(const Download &download) { return !isBlocked(download) && (download.ok() || download.device.refused()); }
     }
 
     Download Fetch(const QString &url, const QString &title, const RequestIdentity &identity) {
-        auto download = fetchOnce(url, title, identity);
-        // A name that the user has chosen stays.
-        if (!refusedSilently(download) || identity.userAgent != Configs::Settings().GetUserAgent(true)) return download;
-        const auto why = download.ok() ? QObject::tr("прислал заглушку вместо серверов") : QObject::tr("ошибка %1").arg(download.device.status);
-        for (const auto &name : knownNames) {
-            LogForUser(QObject::tr("Провайдер не отдал %1 приложению Feno (%2). Пробуем с именем %3.").arg(title, why, name));
-            auto other = identity;
-            other.userAgent = name;
-            auto answer = fetchOnce(url, title, other);
-            // A refusal with a reason, such as the limit of devices, tells the user more than the silent one.
-            if ((answer.ok() && !answer.placeholder) || answer.device.refused()) return answer;
+        const QUrl address(url);
+        if (!requestProblem(url, identity).isEmpty() || isLocal(address) || Engine::Lifecycle::RunningProfileId() >= 0) {
+            return fetchByName(url, title, identity, Way::Direct);
         }
-        return download;
+        if (NeedsSavedWay(address.host())) {
+            auto download = fetchByName(url, title, identity, Way::Saved);
+            if (isAnswer(download)) return download;
+            SetNeedsSavedWay(address.host(), false);
+        }
+        auto direct = fetchByName(url, title, identity, Way::Direct);
+        if (!isBlocked(direct)) return direct;
+
+        LogForUser(QObject::tr("Напрямую %1 не открывается. Пробуем через сохранённый сервер, VPN для этого не включается.").arg(title));
+        auto saved = fetchByName(url, title, identity, Way::Saved);
+        if (isAnswer(saved)) {
+            SetNeedsSavedWay(address.host(), true);
+            return saved;
+        }
+        if (!direct.ok()) direct.error = QObject::tr("%1 (напрямую); %2").arg(direct.error, saved.error);
+        return direct;
     }
 
     bool IsWebPage(const QByteArray &body) {

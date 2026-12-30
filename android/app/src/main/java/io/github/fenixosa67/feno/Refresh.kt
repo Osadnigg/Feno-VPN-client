@@ -27,7 +27,9 @@ object Refresh {
         news.tell()
         val address = item.url
         val headers = Core.headers(item.hwid && address.startsWith("https://", true))
-        Core.background({ JSONObject(Core.engine.fetchSubscription(address, headers, Core.mozilla)) }) { result ->
+        // Without a connection the core may go through one of them, in a box for this request alone. That is no VPN: nothing else goes there.
+        val saved = JSONArray(savedServers().map { it.json }).toString()
+        Core.background({ JSONObject(Core.engine.fetchSubscription(address, headers, saved, Core.mozilla)) }) { result ->
             busy -= item.id
             val answer = result.getOrNull()
             val problem = answer?.optString("error") ?: "Не удалось загрузить подписку. Проверьте сеть и ссылку."
@@ -47,6 +49,21 @@ object Refresh {
             done(problem.ifEmpty { null })
         }
     }
+
+    /**
+     * The saved servers that may help to reach a provider, the likeliest first: the chosen one, then those that answered at the last check, those
+     * that were never checked and the silent ones. The subscriptions take turns, because the servers of one provider often fail together.
+     */
+    private fun savedServers(): List<Server> {
+        val chosen = Store.selectedServer()
+        fun rank(server: Server) = Store.ms[server.key].let { if (it == null) 1 else if (it > 0) 0 else 2 }
+        val inTurn = Store.subscriptions.flatMap { item ->
+            item.servers.filter { it !== chosen }.sortedWith(compareBy<Server>({ rank(it) }, { Store.ms[it.key] ?: 0 })).withIndex()
+        }
+        return listOfNotNull(chosen) + inTurn.sortedWith(compareBy({ rank(it.value) }, { it.index })).map { it.value }.take(MOST_SAVED)
+    }
+
+    private const val MOST_SAVED = 12
 
     /** What the provider says about the subscription. It may come without servers: with the traffic used up, for instance. */
     private fun note(item: Subscription, answer: JSONObject) {

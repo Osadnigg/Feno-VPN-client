@@ -580,6 +580,36 @@ class Checks:
             p.tap("Обновить подписку")
             p.wait("Простой сервер", 30)
 
+    def refresh_saved(self):
+        """Without a connection a provider that the phone cannot reach is asked through a saved server."""
+        p, original, seen = self.phone, self.provider.links, len(self.exit.seen)
+        first = f"socks5://{self.options.host}:1080#Через запас"
+        dead = f"socks5://{self.options.host}:1#Мёртвый"
+        try:
+            p.adb("reverse", "--remove", "tcp:8000")
+            self.provider.links = [first]
+            self.to_the_top()
+            p.tap("Обновить подписку")
+            p.wait("Через запас", 60)
+            if not any("127.0.0.1:8000 GET /sub" in line for line in self.exit.seen[seen:]):
+                raise Failed("the subscription did not come through the saved server")
+            if "tun0" in p.shell("ip addr || cat /proc/net/dev", check=False) or not p.find("Отключено"):
+                raise Failed("the update has switched the VPN on")
+            self.provider.links = [dead]
+            p.tap("Обновить подписку")
+            p.wait("Мёртвый", 60)
+            self.provider.links = original
+            p.tap("Обновить подписку")
+            time.sleep(40)
+            if not p.find("Мёртвый"):
+                raise Failed("a failed update has taken the servers away")
+        finally:
+            self.provider.links = original
+            p.adb("reverse", "tcp:8000", "tcp:8000")
+            self.to_the_top()
+            p.tap("Обновить подписку", 60)
+            p.wait("Простой сервер", 60)
+
     def latency(self):
         """Every kind of server answers, and below its name stands how it works."""
         p = self.phone
@@ -1605,7 +1635,7 @@ def main():
         print(phone.adb("install", "-r", package, timeout=1200).strip().splitlines()[-1], os.path.basename(package), flush=True)
     phone.adb("reverse", "tcp:8000", "tcp:8000")
     checks = Checks(phone, exit_server, provider, options)
-    every = ["start", "refresh_ping", "latency", "group", "connect", "honest", "protocols", "auto", "crowd", "steady", "switches", "without_vpn", "on_both_lists", "only_selected", "sites", "with_provider",
+    every = ["start", "refresh_ping", "refresh_saved", "latency", "group", "connect", "honest", "protocols", "auto", "crowd", "steady", "switches", "without_vpn", "on_both_lists", "only_selected", "sites", "with_provider",
              "performance", "network", "killed", "keyboard", "screens", "disconnect", "icon", "update", "first_update", "replaced"]
     failed = []
     for name in options.scenarios or every:
