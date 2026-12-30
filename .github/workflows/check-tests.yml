@@ -201,8 +201,8 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq libegl1 libgl1 libxkbcommon-x11-0 libxcb-cursor0 fonts-dejavu
           tar xzf ready.tgz
-          gh release view v2.0.4 --json assets -q '.assets[].name'
-          mkdir old; gh release download v2.0.4 -p '*linux*' -D old; ls old; cd old
+          gh release view v2.0.4 -R fenixosa67/Feno-VPN-client --json assets -q '.assets[].name'
+          mkdir old; gh release download v2.0.4 -R fenixosa67/Feno-VPN-client -p '*linux*' -D old; ls old; cd old
           for f in *.zip; do unzip -q "$f"; done; for f in *.tar.gz *.tgz; do [ -f "$f" ] && tar xzf "$f"; done; cd ..
           exe=$(find old -type f -name Feno | head -1); find "$(dirname "$exe")" | head -30
           export QT_PLUGIN_PATH="$PWD/ready:$QT_ROOT_DIR/plugins"
