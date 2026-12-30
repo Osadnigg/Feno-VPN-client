@@ -8,6 +8,8 @@ import (
 	"os/user"
 	"strconv"
 
+	"FenOsaCore/internal/keepport"
+
 	box "github.com/sagernet/sing-box"
 	"github.com/sagernet/sing-box/experimental/deprecated"
 	"github.com/sagernet/sing-box/include"
@@ -29,7 +31,7 @@ func newContext() context.Context {
 
 func withRegistries(ctx context.Context) context.Context {
 	return box.Context(ctx,
-		include.InboundRegistry(), include.OutboundRegistry(), include.EndpointRegistry(),
+		include.InboundRegistry(), keepport.Register(include.OutboundRegistry()), include.EndpointRegistry(),
 		include.DNSTransportRegistry(), include.ServiceRegistry(), include.CertificateProviderRegistry())
 }
 
