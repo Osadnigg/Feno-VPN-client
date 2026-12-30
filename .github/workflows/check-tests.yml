@@ -1,0 +1,209 @@
+name: Check the code
+on:
+  push:
+    branches: [check-tests]
+permissions:
+  contents: read
+env:
+  PYTHONUTF8: '1'
+  TAGS: with_clash_api,with_quic,with_wireguard,with_utls,with_dhcp,with_tailscale,with_openvpn,with_openconnect,with_ikev2,badlinkname,tfogo_checklinkname0
+defaults: { run: { shell: bash } }
+jobs:
+  core:
+    strategy:
+      fail-fast: false
+      matrix: { os: [windows-2022, ubuntu-24.04], part: [vet, tests, latency], include: [{ os: macos-15, part: all }] }
+    name: Core ${{ matrix.part }}, ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with: { go-version: '1.27.5', cache-dependency-path: core/go.sum }
+      - name: Generated files
+        run: |
+          case "$RUNNER_OS" in Windows) kind=win64;; Linux) kind=linux-x86_64;; *) kind=osx-universal_binary;; esac
+          curl -fsSL --retry 3 "https://github.com/protocolbuffers/protobuf/releases/download/v36.2/protoc-36.2-$kind.zip" -o protoc.zip
+          if [[ "$RUNNER_OS" == Windows ]]; then 7z x -y -oprotoc protoc.zip > /dev/null; else unzip -q protoc.zip -d protoc; fi
+          export PATH="$PWD/protoc/bin:$(go env GOPATH | tr '\\' '/' | sed -E 's|^([A-Za-z]):|/\L\1|')/bin:$PATH"
+          go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.36.12
+          go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@v1.6.2
+          cd core/gen && protoc -I . --go_out=. --go-grpc_out=. libcore.proto
+      - if: contains(fromJSON('["vet","all"]'), matrix.part)
+        run: cd core && go vet -tags "$TAGS" ./...
+      - if: contains(fromJSON('["tests","all"]'), matrix.part)
+        run: set -o pipefail; cd core && go test -tags "$TAGS" -ldflags=-checklinkname=0 ./... 2>&1 | grep -v 'no test files'
+      - name: The latency check, again and again
+        if: contains(fromJSON('["latency","all"]'), matrix.part)
+        run: cd core && go test -tags "$TAGS" -ldflags=-checklinkname=0 -count 5 -run 'Latency|Stages|URLTest|KnownNames|Upload|Wake|Probes' ./mobile ./internal/probe ./internal/rpc ./internal/testenv ./internal/xray
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix: { os: [windows-2022, ubuntu-24.04] }
+    name: Window, ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with: { go-version: '1.27.5', cache-dependency-path: core/go.sum }
+      - uses: jurplel/install-qt-action@b344308e4483fc892e0d27b3cd1b173ebdd95f06 # v4.5.0
+        if: runner.os != 'Windows'
+        with: { version: '6.12.1', cache: true }
+      # The tool behind that action does not know where Qt keeps the files of 6.12 for Windows.
+      - name: Qt for Windows
+        if: runner.os == 'Windows'
+        run: |
+          from=https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_6121/qt6_6121_msvc2022_64/qt.qt6.6121.win64_msvc2022_64
+          for part in qtbase qtsvg qttools qttranslations; do
+            curl -fsSL --retry 3 "$from/6.12.1-0-202611180427$part-Windows-Windows_11_24H2-MSVC2022-Windows-Windows_11_24H2-X86_64.7z" -o part.7z
+            7z x -y -oqt part.7z > /dev/null
+          done
+          bin=$(dirname "$(find "$PWD/qt" -name qtpaths.exe -o -name qtpaths6.exe | head -1)"); root=$(cygpath -m "$(dirname "$bin")")
+          ls "$root"
+          { echo "QT_ROOT_DIR=$root"; echo "CMAKE_PREFIX_PATH=$root"; echo "QT_PLUGIN_PATH=$root/plugins"; } >> "$GITHUB_ENV"
+          cygpath -w "$bin" >> "$GITHUB_PATH"
+      - name: MSVC
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          $bat = Join-Path $env:RUNNER_TEMP 'vcvars.cmd'
+          Set-Content -LiteralPath $bat -Encoding ascii -Value "@call `"$vs\VC\Auxiliary\Build\vcvarsall.bat`" x64 >nul && set"
+          $changed = foreach ($line in (& $bat)) {
+            $name, $value = $line -split '=', 2
+            if ($null -ne $value -and $value -cne [Environment]::GetEnvironmentVariable($name)) { "$name=$value" }
+          }
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value $changed
+      - name: Linux packages
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ninja-build libgl-dev libegl1 libxkbcommon-dev libxkbcommon-x11-0 libwayland-client0 libxcb-cursor0 fonts-dejavu fonts-noto-color-emoji
+      - name: Core
+        run: |
+          case "$RUNNER_OS" in Windows) kind=win64 GOOS=windows;; *) kind=linux-x86_64 GOOS=linux; export CRONET_PUREGO=1;; esac
+          curl -fsSL --retry 3 "https://github.com/protocolbuffers/protobuf/releases/download/v36.2/protoc-36.2-$kind.zip" -o protoc.zip
+          if [[ "$RUNNER_OS" == Windows ]]; then 7z x -y -oprotoc protoc.zip > /dev/null; else unzip -q protoc.zip -d protoc; fi
+          export PATH="$PWD/protoc/bin:$(go env GOPATH | tr '\\' '/' | sed -E 's|^([A-Za-z]):|/\L\1|')/bin:$PATH"
+          go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.36.12
+          go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@v1.6.2
+          GOOS=$GOOS GOARCH=amd64 DEST="$PWD/build/core" bash script/build_go.sh 2>&1 | tail -3
+          cp build/core/* build/
+      - name: Unit tests
+        run: |
+          cmake -S tests -B build/tests -G Ninja -DCMAKE_BUILD_TYPE=Release > /dev/null
+          cmake --build build/tests 2>&1 | tail -15
+          ctest --test-dir build/tests --output-on-failure -j 4
+      - name: Feno
+        if: "!cancelled()"
+        run: |
+          # The Qt that is installed here brings the runtime of MSVC as a library.
+          sed -i '/CMAKE_MSVC_RUNTIME_LIBRARY/d' CMakeLists.txt
+          cp script/srslist.h build/
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_UNITY_BUILD=OFF > /dev/null
+          cmake --build build --target FenOsa 2>&1 | grep -E 'warning|error|FAILED|Linking' | tail -40
+          bash script/fetch_rulesets.sh build/rule-sets build/srslist.h 2>&1 | tail -2
+          mkdir -p build/generic && find build/tests -maxdepth 1 -type f -name '*fenosadriver.*' \( -name '*.dll' -o -name '*.so' \) -exec cp {} build/generic/ ';'
+          ls build/generic build/Feno* build/libcronet*
+      - name: Translations
+        if: "!cancelled() && runner.os == 'Linux'" # the same everywhere; lupdate for Windows needs more of Qt than the program
+        run: python script/check_translations.py --lupdate "$(find "$QT_ROOT_DIR" -name 'lupdate' -o -name 'lupdate.exe' | head -1)"
+      - name: Pack
+        run: |
+          python - <<'PY'
+          import os, shutil
+          os.makedirs("ready")
+          for name in os.listdir("build"):
+              if name.startswith(("Feno", "libcronet")) and not name.endswith((".pdb", ".lib", ".exp", ".ilk")) and os.path.isfile("build/" + name):
+                  shutil.copy2("build/" + name, "ready")
+          for name in ("generic", "rule-sets"):
+              shutil.copytree("build/" + name, "ready/" + name)
+          PY
+          tar czf ready.tgz ready
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: 'ready ${{ matrix.os }}', path: ready.tgz, compression-level: 0, retention-days: 3 }
+  program:
+    needs: desktop
+    if: "!cancelled()"
+    strategy:
+      fail-fast: false
+      matrix: { os: [windows-2022, ubuntu-24.04], part: [0, 1, 2, 3] }
+    name: Program ${{ matrix.part }}, ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: jurplel/install-qt-action@b344308e4483fc892e0d27b3cd1b173ebdd95f06 # v4.5.0
+        if: runner.os != 'Windows'
+        with: { version: '6.12.1', cache: true }
+      # The tool behind that action does not know where Qt keeps the files of 6.12 for Windows.
+      - name: Qt for Windows
+        if: runner.os == 'Windows'
+        run: |
+          from=https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_6121/qt6_6121_msvc2022_64/qt.qt6.6121.win64_msvc2022_64
+          for part in qtbase qtsvg qttools qttranslations; do
+            curl -fsSL --retry 3 "$from/6.12.1-0-202611180427$part-Windows-Windows_11_24H2-MSVC2022-Windows-Windows_11_24H2-X86_64.7z" -o part.7z
+            7z x -y -oqt part.7z > /dev/null
+          done
+          bin=$(dirname "$(find "$PWD/qt" -name qtpaths.exe -o -name qtpaths6.exe | head -1)"); root=$(cygpath -m "$(dirname "$bin")")
+          ls "$root"
+          { echo "QT_ROOT_DIR=$root"; echo "CMAKE_PREFIX_PATH=$root"; echo "QT_PLUGIN_PATH=$root/plugins"; } >> "$GITHUB_ENV"
+          cygpath -w "$bin" >> "$GITHUB_PATH"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: 'ready ${{ matrix.os }}' }
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libegl1 libgl1 libxkbcommon-x11-0 libxcb-cursor0 fonts-dejavu fonts-noto-color-emoji
+      - name: Scenarios
+        env: { PART: '${{ matrix.part }}' }
+        run: |
+          tar xzf ready.tgz
+          exe=ready/Feno
+          # Feno for Windows does not look for libraries in PATH.
+          if [[ "$RUNNER_OS" == Windows ]]; then exe=ready/Feno.exe; cp "$QT_ROOT_DIR"/bin/Qt6*.dll ready/; fi
+          # Every fourth check, in the order of the file.
+          names=$(python - <<'PY'
+          import os, re
+          found = re.findall(r"^@check\ndef (\w+)", open("tests/ui/checks.py", encoding="utf-8").read(), re.M)
+          print(" ".join(found[int(os.environ["PART"])::4]))
+          PY
+          )
+          echo "$names"
+          python -u tests/ui/checks.py "$exe" $names --jobs 3 --shots shots
+          if [[ "$RUNNER_OS" == Windows && " $names " == *" animations "* ]]; then # once more with the animations of Windows switched on
+            python -c "import ctypes; print(ctypes.windll.user32.SystemParametersInfoW(0x1043, 0, ctypes.c_void_p(1), 3))"
+            python -u tests/ui/checks.py "$exe" animations
+          fi
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: 'shots ${{ matrix.os }} ${{ matrix.part }}', path: shots, if-no-files-found: ignore, retention-days: 7 }
+  before:
+    needs: desktop
+    if: "!cancelled()"
+    name: The published 2.0.4, ubuntu-24.04
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: 'ready ubuntu-24.04' }
+      - uses: jurplel/install-qt-action@b344308e4483fc892e0d27b3cd1b173ebdd95f06 # v4.5.0
+        with: { version: '6.12.1', cache: true }
+      - name: The same check of subscriptions without a VPN
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libegl1 libgl1 libxkbcommon-x11-0 libxcb-cursor0 fonts-dejavu
+          tar xzf ready.tgz
+          gh release view v2.0.4 --json assets -q '.assets[].name'
+          mkdir old; gh release download v2.0.4 -p '*linux*' -D old; ls old; cd old
+          for f in *.zip; do unzip -q "$f"; done; for f in *.tar.gz *.tgz; do [ -f "$f" ] && tar xzf "$f"; done; cd ..
+          exe=$(find old -type f -name Feno | head -1); find "$(dirname "$exe")" | head -30
+          export QT_PLUGIN_PATH="$PWD/ready:$QT_ROOT_DIR/plugins"
+          python -u tests/ui/checks.py "$exe" refresh_saved
