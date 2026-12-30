@@ -1,0 +1,39 @@
+name: Check the chosen apps
+on:
+  push:
+    branches: [check-split]
+permissions:
+  contents: read
+env:
+  PYTHONUTF8: '1'
+  TAGS: with_quic,with_utls,badlinkname,tfogo_checklinkname0
+defaults: { run: { shell: bash } }
+jobs:
+  split:
+    strategy:
+      fail-fast: false
+      matrix: { os: [macos-15-intel, macos-15, windows-2022] }
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false, ref: v2.0.4, path: old }
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with: { go-version: '1.27.5', cache-dependency-path: core/go.sum }
+      - name: Build
+        run: |
+          mkdir -p work
+          exe=$([[ "$RUNNER_OS" == Windows ]] && echo .exe || true)
+          for one in after:. before:old; do
+            mkdir -p "${one#*:}/core/cmd/splitcheck" && cp .github/check/splitcheck/main.go "${one#*:}/core/cmd/splitcheck/"
+            (cd "${one#*:}/core" && go build -tags "$TAGS" -ldflags=-checklinkname=0 -o "$GITHUB_WORKSPACE/work/${one%%:*}$exe" ./cmd/splitcheck)
+          done
+          cp work/after$exe work/other$exe; cp work/after$exe work/chosen$exe
+      - run: cd core && go test -tags "$TAGS" -ldflags=-checklinkname=0 ./internal/keepport
+      - name: Compare
+        run: python3 -u .github/check/split.py 3
+      - if: failure()
+        run: tail -n 60 work/*.log
