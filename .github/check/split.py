@@ -17,7 +17,7 @@ CONFIG = {
     "log": {"level": "debug", "timestamp": True},
     "dns": {"servers": [{"type": "udp", "tag": "direct-dns", "server": "1.1.1.1"},
                         {"type": "tcp", "tag": "remote-dns", "server": "8.8.8.8", "detour": "proxy"}],
-            "rules": [{"process_path_regex": ["chosen(\\.exe)?$"], "server": "remote-dns"}], "final": "direct-dns", "strategy": "ipv4_only"},
+            "final": "remote-dns", "strategy": "ipv4_only"},
     "inbounds": [{"type": "tun", "tag": "tun-in", "interface_name": "" if mac else "fenosa-tun", "address": ["172.19.0.1/24"], "mtu": 1500, "auto_route": True,
                   "strict_route": True, "route_exclude_address": ["127.0.0.0/8", "255.255.255.255/32"]}],
     "outbounds": [{"type": "socks", "tag": "proxy", "server": "127.0.0.1", "server_port": 2090}, {"type": "direct", "tag": "direct"}],
@@ -68,6 +68,23 @@ def expect(good, what):
         wrong.append(what)
 
 
+def names_on_the_wire(program, address):
+    """Runs the program, and on a Mac listens meanwhile to the DNS that leaves by the network card itself."""
+    if not mac:
+        return ask(program, "get", address), ""
+    path = os.path.join(work, f"dns-{time.time():.0f}")
+    with open(path, "w") as file:
+        subprocess.Popen(sudo + ["tcpdump", "-l", "-n", "-i", CARD, "port 53"], stdout=file, stderr=subprocess.DEVNULL)
+        time.sleep(2)
+        said = ask(program, "get", address)
+        time.sleep(1)
+        subprocess.run(sudo + ["pkill", "tcpdump"])
+    return said, open(path).read()
+
+
+if mac: # as long as there is no Tun
+    CARD = re.search(r"interface: (\S+)", subprocess.run(["route", "-n", "get", "default"], capture_output=True, text=True).stdout)[1]
+    expect("example.org" in names_on_the_wire("other", "https://example.org/")[1], "the listener hears DNS without the VPN")
 server = subprocess.Popen([tool("after"), "socks"], stdout=open(os.path.join(work, "socks.log"), "w"))
 results = {"off": [], "before": [], "after": []}
 for turn in range(int(sys.argv[1])):
@@ -80,7 +97,10 @@ for turn in range(int(sys.argv[1])):
             if core and turn == 0:
                 print(kind, "again:", ask("other", "again"), flush=True)
                 time.sleep(1)
-                print(kind, "chosen:", ask("chosen", "get", "https://example.com/"), flush=True)
+                said, seen = names_on_the_wire("chosen", "https://example.com/")
+                print(kind, "chosen:", said, flush=True)
+                if mac:
+                    expect("example.com" not in seen, "the name asked for by the chosen program does not leave past the VPN")
                 if kind == "after":
                     kept = re.findall(r"port of the program, (\d+)", core.text())
                     expect("45101" in kept, f"the core has left with the port of the program ({len(kept)} times in all)")
